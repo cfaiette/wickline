@@ -22,6 +22,7 @@ import { optionsQuery, optionsBody } from './lib/options.mjs';
 import { communityFile, isCommunityPath } from './lib/community.mjs';
 import { envProxy, onServerProxyChange, setServerProxy } from './lib/proxy.mjs';
 import { parseTf, yahooPlan, aggregateSessions, sessionStart } from './public/js/timeframes.js';
+import { SCREENER_INTERVALS, SCREENER_TIMEFRAMES } from './public/js/screener-script.js';
 
 // The app's version (package.json), reported by /api/health for the desktop app's update notice.
 const VERSION = (() => { try { return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version; } catch { return null; } })();
@@ -132,6 +133,10 @@ function normalizeChart(json, tfCfg) {
 
   let bars = [];
   for (let i = 0; i < ts.length; i++) {
+    if (tfCfg.replayAt != null) {
+      const session = tfCfg.replaySessions.find(({ start, end }) => ts[i] >= start && ts[i] < end);
+      if (Math.min(ts[i] + tfCfg.spacing, session?.end ?? Infinity) > tfCfg.replayAt) continue;
+    }
     const o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i];
     if (o == null || h == null || l == null || c == null) continue;
     let t = ts[i] + off;
@@ -192,6 +197,11 @@ function normalizeChart(json, tfCfg) {
       type: m.instrumentType || '',
       precision: Number.isInteger(m.priceHint) ? m.priceHint : 2,
       price: m.regularMarketPrice,
+      quoteTime: m.regularMarketTime,
+      dataDelayMinutes: m.exchangeDataDelayedBy,
+      regularSession: m.currentTradingPeriod?.regular && {
+        start: m.currentTradingPeriod.regular.start, end: m.currentTradingPeriod.regular.end,
+      },
       tzOffset: off,
       sessionOpen: sess?.open ?? null, // seconds after midnight, chart time
     },
@@ -199,13 +209,46 @@ function normalizeChart(json, tfCfg) {
   };
 }
 
-async function yahooChart(symbol, tf, live, prepost = false) {
+async function yahooReplaySnapshot(symbol, cfg, at) {
+  // Reuse one Yahoo response for replay steps on the same UTC day. Cut the raw candles
+  // to the replay clock before normalizing, since normalization can look at nearby bars.
+  const day = Math.floor(at / DAY) * DAY;
+  const minute = Math.floor(Date.now() / 60000) * 60;
+  const end = Math.min(day + DAY, minute + 60);
+  const start = Math.max(day - 5 * DAY, minute + 60 - Number.parseInt(cfg.range, 10) * DAY);
+  if (at <= start) return { bars: [], meta: {}, replayAt: at };
+  const params = new URLSearchParams({
+    interval: cfg.interval, includePrePost: 'false', period1: start, period2: end,
+  });
+  const json = await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, 45000);
+  const meta = json?.chart?.result?.[0]?.meta;
+  const periods = meta?.tradingPeriods;
+  const regular = Array.isArray(periods) ? periods : periods?.regular;
+  const sessions = (Array.isArray(regular) ? regular.flat() : [])
+    .filter((period) => Number.isFinite(period?.start) && Number.isFinite(period.end) && period.end > period.start);
+  const session = sessions.find(({ start, end }) => at >= start && at < end)
+    ?? sessions.find(({ end }) => at === end);
+  const snapshot = normalizeChart(json, { ...cfg, replayAt: at, replaySessions: sessions });
+  return {
+    bars: snapshot.bars,
+    meta: {
+      tzOffset: snapshot.meta.tzOffset,
+      precision: snapshot.meta.precision,
+      regularSession: session ? { start: session.start, end: session.end } : sessions.length ? null : undefined,
+    },
+    replayAt: at,
+  };
+}
+
+async function yahooChart(symbol, tf, live, prepost = false, scan = false, replayAt = null) {
   const t = parseTf(tf);
   const cfg = t && yahooPlan(t);
   if (!cfg) throw Object.assign(new Error(`Unsupported timeframe ${tf}`), { status: 400 });
+  if (replayAt != null) return yahooReplaySnapshot(symbol, cfg, replayAt);
   // prepost: also pre-market and after-hours bars (intraday only; daily bars are the regular session).
   const params = new URLSearchParams({ interval: cfg.interval, includePrePost: prepost && !cfg.daily ? 'true' : 'false' });
-  if (live) params.set('range', cfg.live);
+  if (scan) params.set('range', '5d');
+  else if (live) params.set('range', cfg.live);
   else if (cfg.full) { params.set('period1', '0'); params.set('period2', String(Math.floor(Date.now() / 1000))); }
   else params.set('range', cfg.range);
   // Round period2 so the cache key stays stable for a minute.
@@ -221,10 +264,10 @@ async function yahooChart(symbol, tf, live, prepost = false) {
     return normalizeChart(minute, { spacing: 60, aggregate: size > 60 ? size : 0 });
   };
   if (fromMinutes && /^[A-Z.]{1,6}\d{6}[CP]\d{8}$/.test(symbol)) return minutes();
-  const json = await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, live ? 8000 : 60000);
+  const json = await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, scan ? 45000 : live ? 8000 : 60000);
   const out = normalizeChart(json, { ...cfg, prepost: prepost && !cfg.daily });
   if (fromMinutes && !out.bars.length && out.meta.type === 'OPTION') return { ...out, bars: (await minutes()).bars };
-  if (!live && !cfg.aggregate) return freshenTail(symbol, cfg, json, out, prepost);
+  if (!live && !scan && !cfg.aggregate) return freshenTail(symbol, cfg, json, out, prepost);
   return out;
 }
 
@@ -993,7 +1036,14 @@ async function handleApi(url, req, res) {
     if (url.pathname === '/api/yahoo/chart') {
       const symbol = p.get('symbol');
       if (!symbol) return sendJson(res, 400, { error: 'symbol required' });
-      return sendJson(res, 200, await yahooChart(symbol, p.get('tf') || '1D', p.get('live') === '1', p.get('prepost') === '1'));
+      const tf = p.get('tf') || '1D';
+      const scan = p.get('scan') === '1';
+      if (scan && !Object.hasOwn(SCREENER_INTERVALS, tf)) return sendJson(res, 400, { error: `Scan timeframe must be one of ${SCREENER_TIMEFRAMES}` });
+      const at = p.has('at') ? Number(p.get('at')) : null;
+      if (at != null && (!scan || !Number.isSafeInteger(at) || at <= 0 || at > Date.now() / 1000)) {
+        return sendJson(res, 400, { error: 'Replay requires a past Unix timestamp in seconds and scan=1' });
+      }
+      return sendJson(res, 200, await yahooChart(symbol, tf, p.get('live') === '1', !scan && p.get('prepost') === '1', scan, at));
     }
     if (url.pathname === '/api/yahoo/quotes') {
       const symbols = (p.get('symbols') || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200);

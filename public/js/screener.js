@@ -7,6 +7,7 @@ import { apiUrl, dataMode } from './env.js';
 import { $, esc, store, formatVolume, fixed } from './util.js';
 import { t, locale } from './i18n.js';
 import { groupName as sectorName, MARKETS as HEATMAP_MARKETS, tileCode } from './heatmap.js';
+import { TradeFinder } from './trade-finder.js';
 
 /** Markets: the heatmap's stock markets ('us' is every US-listed stock; the others, a market's largest companies). */
 export const MARKETS = HEATMAP_MARKETS.filter(([k]) => k !== 'crypto');
@@ -94,11 +95,13 @@ export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, sector =
 }
 
 export class Screener {
-  constructor({ onPick, getActiveSymbol }) {
+  constructor({ onPick, getActiveSymbol, onNewStrategy }) {
     this.onPick = onPick;
     this.getActiveSymbol = getActiveSymbol;
     this.el = $('#screener');
     this.body = $('#sc-body');
+    this.finder = new TradeFinder($('#sc-trades'), onPick, onNewStrategy);
+    this.mode = store.get('screenerMode', 'stocks') === 'trades' ? 'trades' : 'stocks';
     this.data = null;
     this.timer = null;
     this.selected = -1;
@@ -121,14 +124,37 @@ export class Screener {
       window.addEventListener('pointerup', up);
     });
     this.setHeight(store.get('screenerHeight', 430), false);
-    this.renderSub();
+    this.setMode(this.mode);
   }
+
+  setMode(mode) {
+    this.mode = mode;
+    const trades = mode === 'trades';
+    this.body.hidden = trades;
+    this.finder.el.hidden = !trades;
+    this.el.setAttribute('aria-label', trades ? 'Trade Finder' : t('app.sc.aria'));
+    this.el.querySelectorAll('[data-sc-view]').forEach((button) => {
+      const active = button.dataset.scView === mode;
+      button.classList.toggle('on', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    this.stockRequest?.abort();
+    clearTimeout(this.timer);
+    clearTimeout(this.pickTimer);
+    this.renderSub();
+    if (!this.isOpen) return;
+    if (trades) this.finder.open();
+    else { this.finder.close(); this.openStocks(); }
+  }
+
+  setReplayTime(at) { this.finder.setReplayTime(at); }
 
   /** The title bar's note: which market, and how to use the table. */
   renderSub() {
     const sub = this.el.querySelector('.sc-sub');
     const m = this.state.market;
-    if (sub) sub.textContent = m === 'us' ? t('app.sc.sub') : `${marketName(m)} · ${t('sc.subHint')}`;
+    if (sub) sub.textContent = this.mode === 'trades' ? 'Intraday setups from closed candles'
+      : m === 'us' ? t('app.sc.sub') : `${marketName(m)} · ${t('sc.subHint')}`;
   }
 
   showScanning() {
@@ -139,6 +165,7 @@ export class Screener {
   }
 
   get isOpen() { return !this.el.hidden; }
+  get stocksOpen() { return this.isOpen && this.mode === 'stocks'; }
 
   setHeight(h, save = true) {
     const height = Math.round(Math.max(220, Math.min(window.innerHeight * 0.85, h)));
@@ -146,11 +173,17 @@ export class Screener {
     if (save) store.set('screenerHeight', height);
   }
 
-  async open() {
+  open() {
     this.el.hidden = false;
     document.body.classList.add('screener-open');
+    this.setMode(this.mode);
     window.dispatchEvent(new Event('resize'));
-    if ((await dataMode()) !== 'server') {
+  }
+
+  async openStocks() {
+    const mode = await dataMode();
+    if (!this.stocksOpen) return;
+    if (mode !== 'server') {
       this.body.innerHTML = `<div class="st-empty"><b>${t('sc.desktopOnly')}</b>
         <span>${t('sc.desktopOnlyBody')}</span></div>`;
       return;
@@ -162,7 +195,10 @@ export class Screener {
   close() {
     this.el.hidden = true;
     document.body.classList.remove('screener-open');
+    this.finder.close();
+    this.stockRequest?.abort();
     clearTimeout(this.timer);
+    clearTimeout(this.pickTimer);
     window.dispatchEvent(new Event('resize'));
   }
 
@@ -170,19 +206,23 @@ export class Screener {
 
   async load() {
     clearTimeout(this.timer);
+    if (!this.stocksOpen) return;
+    this.stockRequest?.abort();
+    this.stockRequest = new AbortController();
+    const { signal } = this.stockRequest;
     const market = this.state.market;
     try {
-      const r = await fetch(apiUrl(`api/screener?market=${encodeURIComponent(market)}`));
+      const r = await fetch(apiUrl(`api/screener?market=${encodeURIComponent(market)}`), { signal });
       const j = await r.json();
-      if (market !== this.state.market) return; // another market was picked meanwhile (its load is under way)
+      if (signal.aborted || !this.stocksOpen || market !== this.state.market) return;
       if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
       this.data = j;
       this.render();
     } catch (e) {
-      if (market !== this.state.market) return;
+      if (signal.aborted || !this.stocksOpen || market !== this.state.market) return;
       if (!this.data) this.body.innerHTML = `<div class="st-empty"><b>${t('sc.loadError')}</b><span>${esc(e.message)}</span></div>`;
     }
-    if (!this.isOpen) return;
+    if (!this.stocksOpen) return;
     // Faster while the trend metrics are still being calculated.
     const busy = this.data && this.data.tech.done < this.data.tech.total;
     this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
@@ -212,6 +252,14 @@ export class Screener {
   }
 
   onClick(e) {
+    const button = e.target.closest('[data-sc-view]');
+    if (button) {
+      if (button.dataset.scView !== this.mode) {
+        this.setMode(button.dataset.scView);
+        store.set('screenerMode', this.mode);
+      }
+      return;
+    }
     const idea = e.target.closest('[data-idea]');
     if (idea) { this.state.idea = idea.dataset.idea; this.sort = null; this.selected = -1; this.save(); this.render(); return; }
     const sector = e.target.closest('[data-sector]');
@@ -229,7 +277,7 @@ export class Screener {
   }
 
   onKey(e) {
-    if (!e.target.closest('.sc-table-wrap') || !this.shown.length) return;
+    if (!this.stocksOpen || !e.target.closest('.sc-table-wrap') || !this.shown.length) return;
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
     e.stopPropagation();
@@ -250,7 +298,7 @@ export class Screener {
 
   render() {
     const d = this.data;
-    if (!d || !this.isOpen) return;
+    if (!d || !this.stocksOpen) return;
     const st = this.state;
     const all = applyScreen(d.rows, { ...st, fx: d.fx === undefined ? 1 : d.fx }, this.sort);
     const capCur = d.capCur || 'USD';

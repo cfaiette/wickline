@@ -68,6 +68,22 @@ await test('chart API wants a symbol', async () => {
   assert.equal(r.status, 400);
 });
 
+await test('scan snapshots only accept the supported intraday timeframes', async () => {
+  const r = await get('/api/yahoo/chart?symbol=SPY&tf=1D&scan=1');
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /1m, 5m, 15m, 1h/);
+});
+
+await test('replay snapshots validate the cutoff and report old history as unavailable', async () => {
+  for (const q of ['scan=1&at=bad', 'scan=1&at=1.5', 'scan=1&at=99999999999', 'at=1']) {
+    const r = await get(`/api/yahoo/chart?symbol=SPY&tf=5m&${q}`);
+    assert.equal(r.status, 400, q);
+  }
+  const r = await get('/api/yahoo/chart?symbol=SPY&tf=1m&scan=1&at=1');
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { bars: [], meta: {}, replayAt: 1 });
+});
+
 await test('options API checks its input, and says when a symbol has no options', async () => {
   for (const [q, error] of [['', 'bad symbol'], ['symbol=YAHOO%3A%3Cb%3E', 'bad symbol'], ['symbol=YAHOO%3ASPY&expiry=soon', 'bad expiry'],
     ['symbol=OANDA%3AEURUSD', 'unknown source']]) {

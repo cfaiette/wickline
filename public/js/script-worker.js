@@ -4,6 +4,8 @@
 import { TA } from './indicators.js';
 import { runBacktest } from './backtest.js';
 import { LIMITS } from './script-sanitize.js';
+import { screenerMatch, screenerTimeframe, SCREENER_INTERVALS } from './screener-script.js';
+import { evaluateOpeningRange } from './trade-scan.js';
 
 // Scripts can be shared publicly, so take away everything that reaches the network, the app's
 // storage or the page before any script runs. (`(() => {}).constructor('return this')()` gets around
@@ -70,7 +72,54 @@ const SHAPES = { up: 'arrowUp', down: 'arrowDown', arrowUp: 'arrowUp', arrowDown
 const POSITIONS = { above: 'aboveBar', below: 'belowBar', inside: 'inBar', aboveBar: 'aboveBar', belowBar: 'belowBar', inBar: 'inBar' };
 const STYLES = ['line', 'histogram', 'dots', 'step'];
 
+function taForBars(bars) {
+  const ta = { ...TA };
+  delete ta.bars;
+  for (const [key, fn] of Object.entries(TA.bars)) ta[key] = (...args) => fn(bars, ...args);
+  return Object.freeze(ta);
+}
+
+function runScreener(code, data, ctx) {
+  const bars = Array.from(data.time, (time, i) => ({
+    time, open: data.open[i], high: data.high[i], low: data.low[i], close: data.close[i], volume: data.volume[i],
+  }));
+  let declaration;
+  let filter;
+  const screener = (name, options, fn) => {
+    if (declaration) throw new Error('Declare one Screener Strategy per script');
+    if (typeof name !== 'string' || !name.trim()) throw new Error('Give the Screener Strategy a name');
+    if (typeof fn !== 'function') throw new Error('screener() needs a market filter function');
+    declaration = { name: name.trim().slice(0, 100), timeframe: screenerTimeframe(options?.timeframe) };
+    filter = fn;
+  };
+  const names = ['screener', 'ta', ...BLOCKED];
+  try {
+    compile(names, code)(screener, taForBars(bars));
+    if (!declaration) throw new Error('Declare a Screener Strategy with screener()');
+    const result = { meta: { name: declaration.name }, screener: { timeframe: declaration.timeframe }, plots: [] };
+    if (ctx.screenerMode === 'describe') return { ok: true, result };
+
+    if (SCREENER_INTERVALS[declaration.timeframe] !== ctx.market?.step) {
+      throw new Error('Screener timeframe changed while scanning');
+    }
+    const { symbol, group, now, step, costBps, sessionStart, signalAt, price } = ctx.market;
+    let openingRange;
+    const value = filter({ bars, symbol, group, now, step, timeframe: declaration.timeframe, sessionStart, signalAt, price, costBps,
+      openingRange3R: () => (openingRange ??= evaluateOpeningRange(bars, ctx.market)),
+    });
+    if (openingRange && value === openingRange) result.screener.scan = openingRange;
+    else {
+      const setup = screenerMatch(value, costBps);
+      result.screener.scan = setup ? { status: 'match', setup } : { status: 'no-setup', reason: 'filtered' };
+    }
+    return { ok: true, result };
+  } catch (e) {
+    return { ok: false, error: `${e.name || 'Error'}: ${e.message}`, line: errorLine(e, names), logs: [] };
+  }
+}
+
 function run({ code, data, inputs = {}, ctx = {} }) {
+  if (ctx.screenerMode) return runScreener(code, data, ctx);
   const n = data.time.length;
   const col = (k) => Array.from(data[k]);
   const time = col('time'), open = col('open'), high = col('high'), low = col('low'), close = col('close'), volume = col('volume');
@@ -101,11 +150,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
     return Array.from({ length: n }, (_, i) => f(A ? a[i] : a, B ? b[i] : b));
   };
 
-  // Bar-based helpers get this chart's bars bound in.
-  const ta = { ...TA };
-  delete ta.bars;
-  for (const [k, fn] of Object.entries(TA.bars)) ta[k] = (...args) => fn(bars, ...args);
-  Object.freeze(ta);
+  const ta = taForBars(bars);
 
   // --- strategy (backtesting) ------------------------------------------------
   const strat = { declared: false, props: {}, entries: [], closes: [], exits: [], onBar: null };
@@ -259,7 +304,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
     },
   };
 
-  const names = [...Object.keys(api), ...BLOCKED];
+  const names = [...Object.keys(api), 'screener', ...BLOCKED];
   let fn;
   try {
     fn = compile(names, code);
@@ -267,7 +312,7 @@ function run({ code, data, inputs = {}, ctx = {} }) {
     return { ok: false, error: `${e.name}: ${e.message}`, line: null, logs };
   }
   try {
-    fn(...Object.values(api), ...BLOCKED.map(() => undefined));
+    fn(...Object.values(api), () => { throw new Error('Screener Strategies run in Trade Finder'); });
     if (strat.declared) {
       const report = runBacktest(bars, strat, { ...strat.props, ...(ctx.strategy || {}) }, strat.onBar, ctx.tfSec || 86400);
       out.strategy = report;

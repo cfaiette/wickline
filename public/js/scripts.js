@@ -3,6 +3,8 @@
 import { uid } from './util.js';
 import { sanitizeResult } from './script-sanitize.js';
 import { t } from './i18n.js';
+import { SCREENER_TEMPLATE } from './screener-script.js';
+import { OPENING_RANGE_RETEST } from './opening-range-retest.js';
 
 const KEY = 'wickline.scripts';
 const TIMEOUT_MS = 3000;
@@ -220,7 +222,7 @@ export const scriptStore = {
 };
 
 // Keep other windows (pop-outs) in sync.
-window.addEventListener('storage', (e) => {
+globalThis.window?.addEventListener('storage', (e) => {
   if (e.key === KEY) listeners.forEach((fn) => fn(null));
 });
 
@@ -643,4 +645,6 @@ if (showMarkers) {
 }
 `,
   },
+  OPENING_RANGE_RETEST,
+  SCREENER_TEMPLATE,
 ].map((tpl) => ({ ...tpl, name: /^\s*strategy\(/m.test(tpl.code) ? t('scr.tpl.strategy', { name: tpl.label }) : tpl.label }));

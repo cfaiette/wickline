@@ -84,10 +84,35 @@ export function runBacktest(bars, rules, props = {}, onBar = null, tfSec = 86400
   }
 
   function openLot(order, price, i) {
-    const px = slip(price, order.dir === 'long');
+    const long = order.dir === 'long';
+    const px = slip(price, long);
     const eq = equityAt(price);
     let qty = order.qty;
-    if (!(qty > 0)) {
+    let stop = null, target = null;
+    if (order.bracket) {
+      const { stopPrice, riskPercent, rewardR, maxExposurePercent = 100, rewardAfterCosts = false, targetBoundary } = order.bracket;
+      if (![px, stopPrice, riskPercent, rewardR, maxExposurePercent].every(Number.isFinite)
+        || Math.min(px, stopPrice, riskPercent, rewardR, maxExposurePercent) <= 0
+        || riskPercent > 100 || maxExposurePercent > 100) return;
+      const direction = long ? 1 : -1;
+      const distance = direction * (px - stopPrice);
+      if (distance <= 0 || direction * (price - stopPrice) <= 0) return;
+      const stopFill = slip(stopPrice, !long);
+      const riskPerUnit = direction * (px - stopFill) + (px + stopFill) * P.commission / 100;
+      qty = Math.min(eq * riskPercent / 100 / riskPerUnit, eq * maxExposurePercent / 100 / px);
+      stop = stopPrice;
+      target = px + direction * distance * rewardR;
+      if (rewardAfterCosts) {
+        const fee = P.commission / 100;
+        // Solve for the target that pays rewardR times the modeled stop risk after both fills' costs.
+        const exitFill = (rewardR * riskPerUnit + (direction + fee) * px) / (direction - fee);
+        target = exitFill / (1 - direction * P.slippage / 100);
+        if (!Number.isFinite(target) || target <= 0 || direction * (target - px) <= 0) return;
+      }
+      // Reject the entry if its required target is beyond the known price level at the actual fill.
+      if (targetBoundary != null && (!Number.isFinite(targetBoundary) || targetBoundary <= 0
+        || direction * (target - targetBoundary) > 0)) return;
+    } else if (!(qty > 0)) {
       qty = P.sizeType === 'fixed' ? P.sizeValue : P.sizeType === 'cash' ? P.sizeValue / px : (eq * P.sizeValue) / 100 / px;
     }
     if (!(qty > 0) || !Number.isFinite(qty) || eq <= 0) return;
@@ -96,7 +121,7 @@ export function runBacktest(bars, rules, props = {}, onBar = null, tfSec = 86400
     commissionPaid += comm;
     lots.push({
       id: order.id, side: order.dir, qty, price: px, i, entryComm: comm, comment: order.comment || '',
-      best: order.dir === 'long' ? -Infinity : Infinity, runup: 0, dd: 0,
+      stop, target, best: long ? -Infinity : Infinity, runup: 0, dd: 0,
     });
     markers.push({ i, kind: 'entry', side: order.dir, id: order.id, price: px, comment: order.comment || '' });
   }
@@ -106,6 +131,8 @@ export function runBacktest(bars, rules, props = {}, onBar = null, tfSec = 86400
       for (const lot of [...lots]) if (order.id == null || lot.id === order.id) closeLot(lot, price, i, order.reason || 'Close');
       return;
     }
+    // A scripted entry may expire if its planned fill bar is missing from the feed.
+    if (Number.isFinite(order.validThrough) && bars[i].time > order.validThrough) return;
     if (side() && side() !== order.dir) for (const lot of [...lots]) closeLot(lot, price, i, 'Reverse');
     if (lots.length >= P.pyramiding) return;
     openLot(order, price, i);
@@ -119,11 +146,11 @@ export function runBacktest(bars, rules, props = {}, onBar = null, tfSec = 86400
 
   /** Stop-loss, take-profit and trailing exits during bar i. */
   function checkExits(i, b) {
-    if (!rules.exits.length || !lots.length) return;
+    if (!lots.length) return;
     for (const lot of [...lots]) {
       if (P.fillOn === 'close' && lot.i === i) continue; // opened at this close
       const long = lot.side === 'long';
-      let stop = null, stopReason = 'Stop loss', target = null;
+      let stop = lot.stop, stopReason = stop == null ? 'Stop loss' : 'Stop', target = lot.target;
       const addStop = (price, reason) => {
         if (price != null && (stop == null || (long ? price > stop : price < stop))) { stop = price; stopReason = reason; }
       };
@@ -164,8 +191,12 @@ export function runBacktest(bars, rules, props = {}, onBar = null, tfSec = 86400
     },
     get equity() { return equityAt(bars[s.i].close); },
     i: 0,
-    long(id = 'Long', opts = {}) { queue.push({ type: 'entry', id: String(id), dir: 'long', qty: opts.qty, comment: opts.comment }); },
-    short(id = 'Short', opts = {}) { queue.push({ type: 'entry', id: String(id), dir: 'short', qty: opts.qty, comment: opts.comment }); },
+    long(id = 'Long', opts = {}) {
+      queue.push({ type: 'entry', id: String(id), dir: 'long', qty: opts.qty, comment: opts.comment, bracket: opts.bracket, validThrough: opts.validThrough });
+    },
+    short(id = 'Short', opts = {}) {
+      queue.push({ type: 'entry', id: String(id), dir: 'short', qty: opts.qty, comment: opts.comment, bracket: opts.bracket, validThrough: opts.validThrough });
+    },
     close(id = null, opts = {}) { queue.push({ type: 'close', id: id == null ? null : String(id), reason: opts.comment || 'Close' }); },
   };
 

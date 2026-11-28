@@ -13,6 +13,7 @@ import { closePointEditor, editablePoints, openPointEditor, pointEditorId, refre
 import { STROKE_STYLES, STROKE_TOOLS, STROKE_WIDTH, clampWidth, strokeOf } from './stroke.js';
 import { BandFill, Countdown, TradeLines } from './primitives.js';
 import { engine, scriptStore } from './scripts.js';
+import { isScreenerScript } from './screener-script.js';
 import { canRunCommunity } from './community.js';
 import { LIMITS, coerceParams, safeColor } from './script-sanitize.js';
 import { esc, formatNumber, formatVolume, uid, withAlpha, fixed, decimalComma } from './util.js';
@@ -342,6 +343,8 @@ export class ChartView {
     this.loadGen = 0;
     this.loadingOlder = false;
     this.lastCrosshair = null;
+    this.crosshairFrame = null;
+    this.legendMarkup = new WeakMap();
     this.live = new Map();      // indicator id -> entry
     this.compareEntries = new Map();
     this.alertList = [];
@@ -497,8 +500,14 @@ export class ChartView {
       if (real) this.drawings.handleMove(param);
       if (this.replayPick) this.movePick(param);
       else if (real && !this.drag) this.chartEl.style.cursor = param.point && this.paperHit(param.point.y) ? 'ns-resize' : '';
-      this.updateLegend(param);
-      this.positionPaneLegends();
+      this.lastCrosshair = param;
+      if (this.crosshairFrame == null) {
+        this.crosshairFrame = requestAnimationFrame(() => {
+          this.crosshairFrame = null;
+          this.positionPaneLegends();
+          this.updateLegend(this.lastCrosshair);
+        });
+      }
       if (real || !param.point) this.hooks.onCrosshair?.(this, param);
     });
 
@@ -875,6 +884,7 @@ export class ChartView {
   }
 
   addScript(scriptId) {
+    if (isScreenerScript(scriptStore.get(scriptId)?.code)) return;
     const inst = { id: uid(), type: 'script', scriptId, params: {} };
     this.state.indicators.push(inst);
     this.addScriptEntry(inst);
@@ -896,8 +906,9 @@ export class ChartView {
     // A community script installed earlier on the static website must not run there: without the
     // app's server, its worker has no CSP to cut it off from the internet (see community.js).
     const blocked = script?.community && !canRunCommunity();
-    if (!script || blocked) {
-      entry.error = blocked ? t('chart.err.communityDesktopOnly') : t('chart.err.scriptDeleted');
+    const screener = isScreenerScript(script?.code);
+    if (!script || blocked || screener) {
+      entry.error = screener ? 'Screener Strategies run in Trade Finder' : blocked ? t('chart.err.communityDesktopOnly') : t('chart.err.scriptDeleted');
       this.removeEntrySeries(entry);
       entry.sig = null;
       this.buildLegend();
@@ -968,7 +979,10 @@ export class ChartView {
       entry.markerData = [];
     }
     syncMarkers(entry);
-    if (res.strategy) this.applyStrategy(entry, res.strategy, times);
+    if (res.strategy) {
+      entry.strategyLogs = res.logs;
+      this.applyStrategy(entry, res.strategy, times);
+    }
     if (structural || forceLegend) this.buildLegend();
     else this.updateLegend(this.lastCrosshair);
     if (changedParams) this.hooks.onChange?.(this);
@@ -1059,20 +1073,22 @@ export class ChartView {
   }
 
   // --- public actions (called by the app shell) ----------------------------------------
-  setSymbol(full) {
-    if (full === this.state.symbol) return;
+  setSymbol(full, tf = this.state.tf) {
+    const id = tfIdOf(tf) || this.state.tf;
+    const symbolChanged = full !== this.state.symbol;
+    const intervalChanged = id !== this.state.tf;
+    if (!symbolChanged && !intervalChanged) return;
     this.state.symbol = full;
+    this.state.tf = id;
     this.load();
-    this.hooks.onSymbol?.(this, full);
+    if (symbolChanged) this.hooks.onSymbol?.(this, full);
+    if (intervalChanged) this.hooks.onTimeframe?.(this, id);
   }
 
   /** Any timeframe: '45m', '4h', or typed forms such as '45', '240', 'D' (see timeframes.js). */
   setTimeframe(tf) {
     const id = tfIdOf(tf);
-    if (!id || id === this.state.tf) return;
-    this.state.tf = id;
-    this.load();
-    this.hooks.onTimeframe?.(this, id);
+    if (id) this.setSymbol(this.state.symbol, id);
   }
 
   setChartType(type) {
@@ -1232,6 +1248,7 @@ export class ChartView {
     for (const e of this.compareEntries.values()) e.feed?.close();
     for (const e of this.live.values()) clearTimeout(e.timer);
     clearTimeout(this.flushTimer);
+    if (this.crosshairFrame != null) cancelAnimationFrame(this.crosshairFrame);
     this.resizeObserver.disconnect();
     if (settings.view === this) closeSettings();
     // A live chart usually has a redraw queued for the next frame, and disposing it under that
@@ -1286,14 +1303,23 @@ export class ChartView {
       this.renderCompare(entry);
       feed.subscribe({
         bars: (b) => {
+          if (entry.feed !== feed) return;
+          let changed = false;
           for (const nb of b) {
             const last = entry.bars[entry.bars.length - 1];
-            if (!last || nb.time > last.time) entry.bars.push(nb);
-            else if (nb.time === last.time) entry.bars[entry.bars.length - 1] = nb;
+            if (!last || nb.time > last.time) { entry.bars.push(nb); changed = true; }
+            else if (nb.time === last.time && nb.close !== last.close) {
+              entry.bars[entry.bars.length - 1] = nb;
+              changed = true;
+            }
           }
-          this.markDirty(this.bars.length - 1);
+          if (changed) this.markCompareDirty(entry);
         },
-        tick: (t) => { entry.lastPrice = t.price; this.markDirty(this.bars.length - 1); },
+        tick: (t) => {
+          if (entry.feed !== feed || entry.lastPrice === t.price) return;
+          entry.lastPrice = t.price;
+          this.markCompareDirty(entry);
+        },
         status: () => {},
       });
     }).catch((err) => {
@@ -1312,6 +1338,7 @@ export class ChartView {
 
   /** Aligns the compare symbol to this chart's bars (its last close at or before each bar). */
   renderCompare(entry) {
+    entry.dirty = false;
     const n = this.bars.length;
     if (!entry.bars.length || !n) { entry.series.setData([]); return; }
     const off = (this.meta.tzOffset || 0) - entry.tz;
@@ -1462,7 +1489,6 @@ export class ChartView {
     this.updateLegend(this.lastCrosshair);
     this.applyPaperMarkers();
     this.updateQuickTrade();
-    this.updateToLatest();
   }
 
   /**
@@ -1488,8 +1514,10 @@ export class ChartView {
     if (btn.hidden !== !off) btn.hidden = !off;
     if (!off) return;
     // Just inside the corner of the price pane: left of the price scale, above the time scale.
-    btn.style.right = `${(this.chart.priceScale('right').width() || 60) + 10}px`;
-    btn.style.bottom = `${(this.chart.timeScale().height() || 28) + 10}px`;
+    const right = `${(this.chart.priceScale('right').width() || 60) + 10}px`;
+    const bottom = `${(this.chart.timeScale().height() || 28) + 10}px`;
+    if (btn.style.right !== right) btn.style.right = right;
+    if (btn.style.bottom !== bottom) btn.style.bottom = bottom;
   }
 
   /** Start time of the bar that a tick at chart time t belongs to, given the last bar's start. */
@@ -1519,7 +1547,9 @@ export class ChartView {
     // start still belongs to it; anything older is stale.
     if (time < last.time && last.time - time >= this.tf.sec) return;
     const bucket = time < last.time ? last.time : this.bucketFor(time, last.time);
+    this.lastTickAt = Date.now();
     if (bucket === last.time) {
+      if (price === last.close && price <= last.high && price >= last.low && volume === 0) return;
       this.bars[n - 1] = {
         ...last, close: price, high: Math.max(last.high, price), low: Math.min(last.low, price), volume: last.volume + volume,
       };
@@ -1528,7 +1558,6 @@ export class ChartView {
       this.bars.push({ time: bucket, open: price, high: price, low: price, close: price, volume });
       this.markDirty(n);
     }
-    this.lastTickAt = Date.now();
   }
 
   /** Official bars (from a poll or the exchange's bar stream). Reconciles with tick-built bars. */
@@ -1580,16 +1609,30 @@ export class ChartView {
   markDirty(i) {
     if (i < 0) return;
     this.dirtyFrom = Math.min(this.dirtyFrom, i);
-    if (this.flushTimer) return;
+    this.scheduleFlush();
+  }
+
+  markCompareDirty(entry) {
+    entry.dirty = true;
+    if (this.bars.length) this.scheduleFlush();
+  }
+
+  scheduleFlush() {
+    if (this.flushTimer || this.destroyed) return;
     const wait = Math.max(0, FLUSH_MS - (performance.now() - this.lastFlush));
     this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flush(); }, wait);
   }
 
   flush() {
-    if (this.destroyed || this.dirtyFrom === Infinity || !this.main || !this.bars.length) return;
+    if (this.destroyed || !this.main || !this.bars.length) return;
+    this.lastFlush = performance.now();
+    if (this.dirtyFrom === Infinity) {
+      for (const e of this.compareEntries.values()) if (e.dirty) this.renderCompare(e);
+      this.updateLegend(this.lastCrosshair);
+      return;
+    }
     const from = Math.min(this.dirtyFrom, this.bars.length - 1);
     this.dirtyFrom = Infinity;
-    this.lastFlush = performance.now();
     const prevLen = this.seriesLen;
     const n = this.bars.length;
     const scale = this.chart.timeScale();
@@ -1607,7 +1650,7 @@ export class ChartView {
           for (let i = from; i < n; i++) api.update(this.seriesPoint(entry, plot, i), i < prevLen - 1);
         }
       }
-      for (const e of this.compareEntries.values()) this.renderCompare(e);
+      for (const e of this.compareEntries.values()) if (e.dirty || n !== prevLen) this.renderCompare(e);
       this.seriesLen = n;
     } catch (e) {
       console.warn('Live update fell back to a full redraw:', e);
@@ -1828,20 +1871,21 @@ export class ChartView {
 
   /** New data while replaying (another symbol or timeframe): continue at the same moment. */
   resumeReplayOn(bars) {
-    const clock = this.replay.clock;
+    const replay = this.replay;
+    const clock = replay.clock;
     const tz = this.meta.tzOffset || 0;
     let i = bars.length - 1;
-    while (i >= 0 && bars[i].time - tz + this.tf.sec > clock + 1) i--;
+    while (i >= 0 && bars[i].time - tz + this.tf.sec > clock) i--;
     if (i < 0) {
       this.endReplay(t('chart.replay.noCandles', { tf: this.tf.label }));
       return;
     }
     this.pauseReplay();
-    this.replay.all = bars;
-    this.replay.idx = i;
+    replay.all = bars;
+    replay.idx = i;
     this.cutReplayBars();
     this.q('.replay-bar').hidden = false;
-    queueMicrotask(() => { if (this.replay) { this.replay.clock = this.replayClock(); this.syncReplayBar(); this.setStatus('replay'); this.hooks.onReplay?.(this, 'resume'); } });
+    queueMicrotask(() => { if (this.replay === replay) { this.syncReplayBar(); this.setStatus('replay'); this.hooks.onReplay?.(this, 'resume'); } });
   }
 
   // --- paper trading: lines, markers and the quick-trade buttons -------------------
@@ -2025,20 +2069,31 @@ export class ChartView {
 
   positionPaneLegends() {
     if (this.destroyed) return;
-    const top0 = this.chartEl.getBoundingClientRect().top;
+    const positions = [];
+    let top0;
     for (const entry of this.live.values()) {
       if (!entry.paneLegend) continue;
       let paneEl = null;
       try { paneEl = entry.series[0].api.getPane().getHTMLElement(); } catch { /* being removed */ }
-      if (paneEl) entry.paneLegend.style.top = `${paneEl.getBoundingClientRect().top - top0 + 4}px`;
+      if (paneEl) {
+        top0 ??= this.chartEl.getBoundingClientRect().top;
+        positions.push([entry.paneLegend, `${paneEl.getBoundingClientRect().top - top0 + 4}px`]);
+      }
     }
+    for (const [legend, top] of positions) if (legend.style.top !== top) legend.style.top = top;
+  }
+
+  setLegendMarkup(el, html) {
+    if (this.legendMarkup.get(el) === html) return;
+    el.innerHTML = html;
+    this.legendMarkup.set(el, html);
   }
 
   updateLegend(param) {
     this.lastCrosshair = param;
     const ohlc = this.q('.lg-ohlc');
     const bars = this.bars;
-    if (!bars.length) { ohlc.innerHTML = ''; return; }
+    if (!bars.length) { this.setLegendMarkup(ohlc, ''); return; }
     let i = bars.length - 1;
     if (param?.time != null) {
       const k = this.indexOfTime(param.time);
@@ -2051,7 +2106,7 @@ export class ChartView {
     const pct = prev ? (chg / prev.close) * 100 : 0;
     const sign = chg >= 0 ? '+' : '';
     const f = (v) => this.formatPrice(v);
-    ohlc.innerHTML = `<span>O<b class="${cls}">${f(b.open)}</b></span>
+    let markup = `<span>O<b class="${cls}">${f(b.open)}</b></span>
       <span>H<b class="${cls}">${f(b.high)}</b></span>
       <span>L<b class="${cls}">${f(b.low)}</b></span>
       <span>C<b class="${cls}">${f(b.close)}</b></span>
@@ -2060,13 +2115,15 @@ export class ChartView {
       const ref = bars[bars.length - 1].close; // last regular-session close
       const d = ((this.ext.price - ref) / ref) * 100;
       const name = t(`chart.ext.${this.ext.label.toLowerCase()}`); // Pre-market, After hours, Overnight
-      ohlc.innerHTML += `<span class="lg-ext">${name}<b>${f(this.ext.price)}</b>
+      markup += `<span class="lg-ext">${name}<b>${f(this.ext.price)}</b>
         <b class="${d >= 0 ? 'up' : 'down'}">${d >= 0 ? '+' : ''}${fixed(d, 2)}%</b></span>`;
     }
+    this.setLegendMarkup(ohlc, markup);
 
     for (const entry of this.live.values()) {
       if (!entry.row || !entry.out || entry.error) continue;
-      if (isHidden(entry.inst)) { entry.row.querySelector('.lg-vals').innerHTML = ''; continue; }
+      const values = entry.row.querySelector('.lg-vals');
+      if (isHidden(entry.inst)) { this.setLegendMarkup(values, ''); continue; }
       const k = Math.min(i, (entry.outLen ?? bars.length) - 1);
       let html = entry.series.map(({ plot }) => {
         if (plot.hideLegend) return '';
@@ -2082,12 +2139,14 @@ export class ChartView {
         const pct = s.netProfitPct;
         html += `<span class="lg-strat">${t('chart.stratTrades', { n: s.trades })} · <b class="${pct >= 0 ? 'up' : 'down'}">${pct >= 0 ? '+' : ''}${fixed(pct, 2)}%</b></span>`;
       }
-      entry.row.querySelector('.lg-vals').innerHTML = html;
+      this.setLegendMarkup(values, html);
     }
+    let logicalIndex;
     for (const e of this.compareEntries.values()) {
       if (!e.row || e.error) continue;
-      const v = e.series.data?.()[i]?.value;
-      e.row.querySelector('.lg-vals').innerHTML = Number.isFinite(v) ? `<b style="color:${e.c.color}">${formatNumber(v, v < 10 ? 4 : 2)}</b>` : '';
+      if (logicalIndex === undefined) logicalIndex = this.chart.timeScale().timeToIndex(b.time);
+      const v = logicalIndex == null ? undefined : e.series.dataByIndex(logicalIndex)?.value;
+      this.setLegendMarkup(e.row.querySelector('.lg-vals'), Number.isFinite(v) ? `<b style="color:${e.c.color}">${formatNumber(v, v < 10 ? 4 : 2)}</b>` : '');
     }
   }
 

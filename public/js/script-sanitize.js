@@ -8,6 +8,8 @@
 // field by field (a fixed list, nothing nested), and everything else counts against a total budget,
 // so a small message full of shared references can't make the page do millions of steps.
 
+import { screenerTimeframe } from './screener-script.js';
+
 const STYLES = ['line', 'histogram', 'dots', 'step'];
 const SHAPES = ['arrowUp', 'arrowDown', 'circle', 'square'];
 const POSITIONS = ['aboveBar', 'belowBar', 'inBar'];
@@ -150,7 +152,25 @@ export function sanitizeResult(r, { bars } = {}) {
   const logs = list(o.logs, LIMITS.logs).map((l) => str(l, LIMITS.logText));
   const out = { meta, inputs, plots, hlines, fills, consts, markers, logs };
   if (o.strategy && typeof o.strategy === 'object') out.strategy = sanitizeReport(o.strategy, n, budget);
+  if (o.screener) {
+    out.screener = { timeframe: screenerTimeframe(o.screener.timeframe) };
+    const scan = o.screener.scan;
+    if (scan) {
+      const status = oneOf(scan.status, ['match', 'no-setup', 'warming'], 'no-setup');
+      const result = { status, reason: str(scan.reason, 40) };
+      if (scan.observation) result.observation = scanNumbers(scan.observation, ['price', 'precision', 'signalAt', 'relativeVolume', 'ratio']);
+      if (status === 'match') result.setup = {
+        label: str(scan.setup?.label, 100), kind: str(scan.setup?.kind, 30),
+        ...scanNumbers(scan.setup, ['direction', 'entry', 'stop', 'target', 'precision', 'ratio', 'score', 'relativeVolume', 'signalAt']),
+      };
+      out.screener.scan = result;
+    }
+  }
   return out;
+}
+
+function scanNumbers(value, keys) {
+  return Object.fromEntries(keys.filter((key) => Number.isFinite(value?.[key])).map((key) => [key, value[key]]));
 }
 
 // --- strategy reports ---------------------------------------------------------------

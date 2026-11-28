@@ -4,11 +4,12 @@ import { scriptStore, TEMPLATES, engine } from './scripts.js';
 import { openPublish } from './community.js';
 import { $, esc, store } from './util.js';
 import { t, locale } from './i18n.js';
+import { isScreenerScript, SCREENER_TIMEFRAMES } from './screener-script.js';
 
 const KEYWORDS = new Set(['const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while', 'of', 'in', 'new',
   'true', 'false', 'null', 'undefined', 'NaN', 'break', 'continue', 'typeof', 'switch', 'case', 'default', 'do',
   'try', 'catch', 'finally', 'throw', 'Infinity']);
-const API = new Set(['strategy', 'indicator', 'input', 'plot', 'hline', 'fill', 'marker', 'log', 'ta', 'open', 'high', 'low', 'close',
+const API = new Set(['strategy', 'screener', 'indicator', 'input', 'plot', 'hline', 'fill', 'marker', 'log', 'ta', 'open', 'high', 'low', 'close',
   'volume', 'time', 'hl2', 'hlc3', 'ohlc4', 'bar_index', 'n', 'na', 'nz', 'add', 'sub', 'mul', 'div', 'max', 'min',
   'iff', 'rgba', 'timeframe', 'symbol', 'Math']);
 
@@ -77,6 +78,21 @@ strategy.exit({ stopLoss: 2, takeProfit: 4 })</pre>
 <p>${t('ed.doc.strategyOrders')}</p>
 <p>${t('ed.doc.onBar')}</p>
 <p class="ed-note">${t('ed.doc.fills')}</p>
+<h4>Screener Strategies</h4>
+<pre>screener('Green candle', { timeframe: '15m' }, ({ bars }) => {
+  const last = bars.at(-1);
+  return last.close &gt; last.open;
+});</pre>
+<p>Save the script and select it in Trade Finder. Supported candle intervals are ${SCREENER_TIMEFRAMES}.</p>
+<p>The filter runs once per market with completed OHLCV <code>bars</code> in UTC seconds,
+plus <code>symbol</code>, <code>group</code>, <code>timeframe</code>, <code>step</code>, <code>now</code>,
+<code>sessionStart</code>, <code>signalAt</code> (latest candle close time), <code>price</code> (latest available), and <code>costBps</code>.
+In Replay, <code>now</code> is the replay time and <code>price</code> is the latest completed candle's close. Use
+<code>ta</code> inside the filter for indicators such as EMA, RSI, and ATR.</p>
+<p>Return <code>false</code> to skip, <code>true</code> to match, or an object with optional
+<code>label</code>, <code>score</code> (0–100), and <code>relativeVolume</code>. To show a trade plan,
+include <code>side</code> ('long' or 'short'), <code>entry</code>, <code>stop</code>, and <code>target</code>.
+Trade Finder calculates Net R after the configured round-trip cost.</p>
 <h4>${t('ed.doc.helpers')}</h4>
 <p>${t('ed.doc.helpersText')}</p>
 <p class="ed-note">${t('ed.doc.sandbox')}</p>`;
@@ -121,12 +137,13 @@ export class ScriptEditor {
 
     // New script menu
     const menu = $('#ed-new-menu');
-    // Two groups, so a signals indicator is never mistaken for a strategy that can be backtested.
     const isStrategy = (tpl) => /^\s*strategy\(/m.test(tpl.code);
+    const isScreener = (tpl) => isScreenerScript(tpl.code);
     const item = (tpl) => `<button class="layout-opt" data-tpl="${TEMPLATES.indexOf(tpl)}">${esc(tpl.label)}</button>`;
     const group = (title, note, list) => `<div class="menu-title">${esc(title)}<small>${esc(note)}</small></div>${list.map(item).join('')}`;
-    menu.innerHTML = group(t('ed.new.indicators'), t('ed.new.indicatorsNote'), TEMPLATES.filter((tpl) => !isStrategy(tpl)))
-      + group(t('ed.new.strategies'), t('ed.new.strategiesNote'), TEMPLATES.filter(isStrategy));
+    menu.innerHTML = group(t('ed.new.indicators'), t('ed.new.indicatorsNote'), TEMPLATES.filter((tpl) => !isStrategy(tpl) && !isScreener(tpl)))
+      + group(t('ed.new.strategies'), t('ed.new.strategiesNote'), TEMPLATES.filter(isStrategy))
+      + group('Screener Strategies', 'Filter and rank markets in Trade Finder', TEMPLATES.filter(isScreener));
     $('#ed-new').addEventListener('click', () => {
       menu.hidden = !menu.hidden;
       if (menu.hidden) return;
@@ -234,6 +251,9 @@ export class ScriptEditor {
   }
 
   refresh() {
+    const screener = isScreenerScript(this.text.value);
+    $('#ed-add').hidden = screener;
+    $('#ed-publish').hidden = screener;
     this.hl.innerHTML = highlight(this.text.value);
     const lines = this.text.value.split('\n').length;
     if (this.gutter.childElementCount !== lines) {
@@ -292,12 +312,18 @@ export class ScriptEditor {
     this.consoleEl.scrollTop = this.consoleEl.scrollHeight;
   }
 
-  /** Runs the code once on the active chart's data. Returns the result, or null on error. */
+  /** Checks the screener declaration or runs a chart script on the active chart's data. */
   async compile() {
+    const code = this.text.value;
     const view = this.getView();
-    const bars = view?.bars?.length ? view.bars : sampleBars();
     try {
-      const res = await engine().run(this.text.value, bars, {}, { tfSec: view?.tf?.sec || 3600, symbol: view?.state?.symbol || '' }, this.current);
+      if (isScreenerScript(code)) {
+        const res = await engine().run(code, [], {}, { screenerMode: 'describe' }, this.current);
+        this.print('ok', `${res.meta.name} · ${res.screener.timeframe} candles · Trade Finder`);
+        return res;
+      }
+      const bars = view?.bars?.length ? view.bars : sampleBars();
+      const res = await engine().run(code, bars, {}, { tfSec: view?.tf?.sec || 3600, symbol: view?.state?.symbol || '' }, this.current);
       for (const l of res.logs || []) this.print('log', l);
       const parts = [t('ed.plots', { n: res.plots.length })];
       if (res.markers.length) parts.push(t('ed.markers', { n: res.markers.length }));
@@ -326,7 +352,7 @@ export class ScriptEditor {
 
   async addToChart() {
     const res = await this.save();
-    if (!res) return;
+    if (!res || res.screener) return;
     const view = this.getView();
     if (!view) return;
     if (view.hasScript(this.current)) {
@@ -339,6 +365,7 @@ export class ScriptEditor {
 
   /** Checks the script compiles, then opens the Publish dialog (it continues on GitHub). */
   async publish() {
+    if (isScreenerScript(this.text.value)) return;
     const res = await this.compile();
     if (!res) { this.print('error', t('ed.fixBeforePublish')); return; }
     const mine = this.current && scriptStore.get(this.current);

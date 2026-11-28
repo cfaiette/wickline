@@ -37,12 +37,57 @@ console.log('next-open fills');
   check('equity at end = capital + pnl', near(r.equity[n - 1], 10000 + 8 * qty));
 }
 
+console.log('expiring scripted entries');
+{
+  const signal = (i, s) => { if (i === 1) s.long('L', { validThrough: 2 }); };
+  const available = runBacktest(bars, rules(), {}, signal);
+  const missing = runBacktest(bars.filter((b) => b.time !== 2), rules(), {}, signal);
+  check('an entry can fill when the next bar is within its validity window', available.markers[0]?.i === 2);
+  check('a missing bar cannot move an expired entry to a later open', missing.markers.length === 0);
+}
+
 console.log('fill on close');
 {
   const r = runBacktest(bars, rules({ entries: [{ id: 'L', dir: 'long', when: flags(n, [1]) }], closes: [{ id: null, when: flags(n, [4]) }] }), { fillOn: 'close' });
   const t = r.trades[0];
   check('entry at signal close (bar 1 @ 101)', t.entryIndex === 1 && t.entryPrice === 101);
   check('exit at signal close (bar 4 @ 107)', t.exitIndex === 4 && t.exitPrice === 107);
+}
+
+console.log('cost-adjusted bracket targets');
+{
+  const setup = [bar(0, 100, 100, 100, 100), bar(1, 100, 100, 100, 100)];
+  const props = { commission: 0.05, slippage: 0.02 };
+  for (const side of ['long', 'short']) {
+    const long = side === 'long';
+    const bracket = { stopPrice: long ? 99 : 101, riskPercent: 0.1, rewardR: 1, rewardAfterCosts: true };
+    const signal = (i, s) => { if (i === 1) s[side]('scalp', { bracket }); };
+    const win = bar(2, 100, long ? 103 : 100, long ? 100 : 97, 100);
+    const loss = bar(2, 100, long ? 100 : 102, long ? 98 : 100, 100);
+    const targetTrade = runBacktest([...setup, win], rules(), props, signal).trades[0];
+    const stopTrade = runBacktest([...setup, loss], rules(), props, signal).trades[0];
+    check(`${side} target nets one modeled unit of risk`, targetTrade?.reason === 'Take profit' && near(targetTrade.pnl, 10));
+    check(`${side} stop includes the modeled entry and exit costs`, stopTrade?.reason === 'Stop' && near(stopTrade.pnl, -10));
+  }
+}
+
+console.log('bracket target boundaries');
+{
+  const props = { commission: 0.01, slippage: 0.01 };
+  for (const side of ['long', 'short']) {
+    const dir = side === 'long' ? 1 : -1;
+    const run = (distance, entry = 100) => {
+      const quote = bar(1, entry, dir > 0 ? 110 : entry, dir > 0 ? entry : 90, entry);
+      const bracket = { stopPrice: 100 - dir, riskPercent: 0.1, rewardR: 3, rewardAfterCosts: true, targetBoundary: 100 + dir * distance };
+      return runBacktest([bar(0, 100, 100, 100, 100), quote], rules(), props, (i, s) => {
+        if (i === 0) s[side]('3R', { bracket });
+      });
+    };
+    const funded = run(4).trades[0];
+    check(`${side} target inside the boundary nets 3R`, funded?.reason === 'Take profit' && near(funded.pnl, 30));
+    check(`${side} a target that fits before costs can be rejected after costs`, run(3).markers.length === 0);
+    check(`${side} an adverse opening gap can invalidate the target`, run(4, 100 + dir).markers.length === 0);
+  }
 }
 
 console.log('commission and slippage');

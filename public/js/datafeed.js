@@ -50,8 +50,8 @@ function decimalsFromTick(tick) {
   return dot < 0 ? 0 : s.length - dot - 1;
 }
 
-async function getJson(url) {
-  const r = await fetch(url);
+async function getJson(url, options) {
+  const r = await fetch(url, options);
   const body = await r.json().catch(() => null);
   if (!r.ok) {
     const err = new Error(body?.error || body?.msg || body?.message || `HTTP ${r.status}`);
@@ -335,10 +335,10 @@ class CoinbaseFeed {
     this.bucketOf = cryptoBucketOf(this);
   }
 
-  async page(endSec) {
+  async page(endSec, signal) {
     const start = endSec - this.gran * 300;
     const iso = (s) => new Date(s * 1000).toISOString();
-    const rows = await getJson(`${COINBASE_REST}/products/${this.ticker}/candles?granularity=${this.gran}&start=${iso(start)}&end=${iso(endSec)}`);
+    const rows = await getJson(`${COINBASE_REST}/products/${this.ticker}/candles?granularity=${this.gran}&start=${iso(start)}&end=${iso(endSec)}`, { signal });
     return rows.map((r) => ({ time: r[0], low: r[1], high: r[2], open: r[3], close: r[4], volume: r[5] })).sort((a, b) => a.time - b.time);
   }
 
@@ -634,6 +634,19 @@ export function createFeed(symbol, tf) {
   if (source === 'COINBASE') return new CoinbaseFeed(ticker, tf);
   if (isExchangeSource(source)) return new ExchangeFeed(source, ticker, tf);
   return new YahooFeed(ticker, tf);
+}
+
+/** Small regular-session candle snapshot for the trade scanner, without live subscriptions. */
+export async function loadTradeSnapshot(full, tf, signal, replayAt = null) {
+  const { source, ticker } = parseSymbol(full);
+  if (source === 'COINBASE') {
+    const feed = new CoinbaseFeed(ticker, tfById(tf));
+    const bars = await feed.page(replayAt ?? Math.floor(Date.now() / 1000), signal);
+    return { bars, meta: {}, continuous: true, replayAt };
+  }
+  const query = new URLSearchParams({ symbol: ticker, tf, scan: '1' });
+  if (replayAt != null) query.set('at', replayAt);
+  return getJson(apiUrl(`api/yahoo/chart?${query}`), { signal });
 }
 
 // ---------------------------------------------------------------------------

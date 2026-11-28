@@ -22,6 +22,10 @@ export class QuoteList {
     this.items = [];
     this.active = null;
     this.quotes = new Map();
+    this.quoteRows = new Map();
+    this.pendingQuotes = new Map();
+    this.quoteFrame = null;
+    this.priceFlashes = new WeakMap();
     this.stream = new QuoteStream((full, q) => this.onQuote(full, q), { useCredits: !!opts.useCredits });
     el.addEventListener('click', (e) => {
       if (this.dragged) return; // the click that ends a drag
@@ -57,7 +61,16 @@ export class QuoteList {
     this.stream.setSymbols(items.filter((i) => !i.section).map((i) => i.full));
   }
 
-  stop() { this.stream.stop(); }
+  stop() {
+    this.stream.stop();
+    this.clearPendingQuotes();
+  }
+
+  clearPendingQuotes() {
+    if (this.quoteFrame != null) cancelAnimationFrame(this.quoteFrame);
+    this.quoteFrame = null;
+    this.pendingQuotes.clear();
+  }
 
   setActive(full) {
     this.active = full;
@@ -65,6 +78,7 @@ export class QuoteList {
   }
 
   render() {
+    this.clearPendingQuotes();
     const { onRemove, onStar } = this.opts;
     const scroll = this.el.scrollTop;
     let hidden = false; // inside a collapsed section
@@ -88,7 +102,14 @@ export class QuoteList {
       </div>`;
     }).join('') || `<div class="wl-empty">${esc(this.opts.empty || t('mk.nothingHere'))}</div>`;
     this.el.scrollTop = scroll;
-    for (const [full, q] of this.quotes) this.paint(full, q, false);
+    this.quoteRows.clear();
+    for (const row of this.el.querySelectorAll('.wl-row')) {
+      const full = row.dataset.sym;
+      if (this.quoteRows.has(full)) continue;
+      this.quoteRows.set(full, { row, price: row.querySelector('.wl-price'), change: row.querySelector('.wl-chg') });
+      const quote = this.quotes.get(full);
+      if (quote) this.paint(full, quote, false);
+    }
     this.refreshStars();
   }
 
@@ -202,26 +223,31 @@ export class QuoteList {
     const prev = this.quotes.get(full);
     const next = { ...prev, ...q, precision: q.precision ?? prev?.precision };
     this.quotes.set(full, next);
-    this.paint(full, next, prev && prev.price !== q.price ? (q.price > prev.price ? 'up' : 'down') : false);
+    const row = this.quoteRows.get(full)?.row;
+    if (!row || row.hidden) return;
+    const flash = prev && prev.price !== next.price ? (next.price > prev.price ? 'up' : 'down') : this.pendingQuotes.get(full);
+    this.pendingQuotes.set(full, flash);
+    if (this.quoteFrame != null) return;
+    this.quoteFrame = requestAnimationFrame(() => {
+      this.quoteFrame = null;
+      for (const [symbol, direction] of this.pendingQuotes) this.paint(symbol, this.quotes.get(symbol), direction);
+      this.pendingQuotes.clear();
+    });
   }
 
   paint(full, q, flash) {
-    const row = this.el.querySelector(`.wl-row[data-sym="${CSS.escape(full)}"]`);
-    if (!row) return;
-    const price = row.querySelector('.wl-price');
-    const chg = row.querySelector('.wl-chg');
-    price.textContent = formatNumber(q.price, q.precision ?? smartDecimals(q.price));
-    if (q.change == null || !Number.isFinite(q.change)) {
-      chg.textContent = '—';
-      chg.className = 'wl-chg';
-    } else {
-      chg.textContent = `${q.change >= 0 ? '+' : ''}${fixed(q.change, 2)}%`;
-      chg.className = `wl-chg ${q.change >= 0 ? 'up' : 'down'}`;
-    }
+    const { price, change } = this.quoteRows.get(full);
+    const priceText = formatNumber(q.price, q.precision ?? smartDecimals(q.price));
+    const hasChange = Number.isFinite(q.change);
+    const changeText = hasChange ? `${q.change >= 0 ? '+' : ''}${fixed(q.change, 2)}%` : '—';
+    const changeClass = hasChange ? `wl-chg ${q.change >= 0 ? 'up' : 'down'}` : 'wl-chg';
+    if (price.textContent !== priceText) price.textContent = priceText;
+    if (change.textContent !== changeText) change.textContent = changeText;
+    if (change.className !== changeClass) change.className = changeClass;
     if (flash) {
-      price.classList.remove('flash-up', 'flash-down');
-      void price.offsetWidth; // restart the animation
-      price.classList.add(flash === 'up' ? 'flash-up' : 'flash-down');
+      this.priceFlashes.get(price)?.cancel();
+      const color = flash === 'up' ? 'rgba(52, 184, 134, 0.35)' : 'rgba(236, 82, 70, 0.35)';
+      this.priceFlashes.set(price, price.animate({ backgroundColor: [color, 'transparent'] }, { duration: 800, easing: 'ease' }));
     }
   }
 

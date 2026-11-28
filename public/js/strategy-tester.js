@@ -39,6 +39,7 @@ export class StrategyTester {
     this.browseStrategies = browseStrategies;
     this.el = $('#tester');
     this.select = $('#st-select');
+    this.notice = $('#st-notice');
     this.content = $('#st-content');
     this.tab = 'overview';
     this.view = null;
@@ -128,14 +129,20 @@ export class StrategyTester {
     this.el.querySelectorAll('[data-st-tab]').forEach((b) => b.classList.toggle('on', b.dataset.stTab === this.tab));
     $('#st-symbol').textContent = this.view ? `${this.view.ticker} · ${this.view.tf.label}` : '';
 
-    if (!entry || !entry.report) {
+    const r = entry?.report;
+    // Scripts can explain why a valid run produced no orders (for example, a required timeframe).
+    const notice = r && !r.trades.length && !r.openTrades.length
+      ? (entry.strategyLogs || []).find((line) => line.trim()) || '' : '';
+    if (this.notice.textContent !== notice) this.notice.textContent = notice;
+    this.notice.hidden = !notice;
+
+    if (!r) {
       this.destroyChart();
       this.content.innerHTML = this.emptyHtml(entry);
       return;
     }
     // Live updates only refresh what's visible, and keep the properties form untouched while editing.
     if (live && this.tab === 'properties') return;
-    const r = entry.report;
     if (this.tab === 'overview') { this.renderOverview(entry, r, live); return; }
     this.destroyChart();
     if (this.tab === 'properties') { this.renderProps(entry, r); return; }

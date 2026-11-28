@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
 import { applyScreen, IDEAS, fmtCap } from '../public/js/screener.js';
+import { evaluateTradeScan, prepareTradeSnapshot } from '../public/js/trade-scan.js';
 
 let failed = 0;
 const test = (name, fn) => {
@@ -173,6 +174,105 @@ test('no volume yet means unknown, not zero relative volume', () => {
   assert.equal(r.v, null);
   assert.equal(r.rv, null);
   assert.equal(r.av, 1e6);
+});
+
+const scanStep = 300;
+const scanStart = 1_800_028_800;
+const scanNow = scanStart + 13 * scanStep + 10;
+const scanBar = (time, open, high, low, close, volume = 100) => ({ time, open, high, low, close, volume });
+
+function scanFixture() {
+  const historical = Array.from({ length: 5 }, (_, i) => scanBar(scanStart - 86400 + i * scanStep, 101, i === 2 ? 106 : 102, 99, 101));
+  const session = Array.from({ length: 12 }, (_, i) => scanBar(scanStart + i * scanStep, 100.2, 100.9, 100, 100.5));
+  session.push(scanBar(scanStart + 12 * scanStep, 100.8, 101.4, 100.7, 101.35, 200));
+  const meta = { regularSession: { start: scanStart, end: scanStart + 23400 }, price: 101.36, quoteTime: scanNow - 3 };
+  return { bars: [...historical, ...session], meta };
+}
+
+test('trade finder ranks a confirmed 3R breakout using the nearest completed swing', () => {
+  const d = scanFixture();
+  const r = evaluateTradeScan(d, { now: scanNow, step: scanStep });
+  assert.equal(r.status, 'match');
+  assert.equal(r.setup.kind, 'range-break');
+  assert.equal(r.setup.target, 106);
+  assert.equal(r.setup.entry, d.meta.price);
+  assert.equal(r.setup.relativeVolume, 2);
+  assert.ok(r.setup.ratio >= 3);
+
+  // An incomplete bar's high is not a confirmed level, and a price that already hit the stop is out.
+  d.bars.push(scanBar(scanStart + 13 * scanStep, 101.35, 106.1, 100.5, 101.4));
+  assert.equal(evaluateTradeScan(d, { now: scanNow, step: scanStep }).status, 'no-setup');
+});
+
+test('trade finder rejects delayed, stale, closed and invalidated setups', () => {
+  const d = scanFixture();
+  const options = { now: scanNow, step: scanStep };
+  assert.equal(evaluateTradeScan({ ...d, meta: { ...d.meta, dataDelayMinutes: 10 } }, options).status, 'delayed');
+  assert.equal(evaluateTradeScan(d, { ...options, now: scanStart + 23400 }).status, 'closed');
+  assert.equal(evaluateTradeScan(d, { ...options, now: scanNow + 900 }).status, 'stale');
+  assert.equal(evaluateTradeScan({ ...d, meta: { ...d.meta, price: 104.9 } }, options).status, 'no-setup');
+  assert.equal(evaluateTradeScan({ ...d, meta: { ...d.meta, regularSession: null } }, options).status, 'unavailable');
+});
+
+test('replay uses only candles completed by the replay clock and ignores live quotes', () => {
+  const d = scanFixture();
+  const signal = d.bars.at(-1);
+  d.replayAt = scanNow;
+  d.meta = { ...d.meta, quoteTime: scanNow - 1, price: 500, dataDelayMinutes: 15 };
+  d.bars.push(scanBar(scanStart + 13 * scanStep, 500, 510, 490, 500));
+  const options = { now: scanNow, step: scanStep, replay: true };
+  const prepared = prepareTradeSnapshot(d, options);
+  assert.equal(prepared.bars.at(-1).time, signal.time);
+  assert.equal(prepared.market.price, signal.close);
+  assert.equal(prepared.market.forming, null);
+  assert.equal(prepared.market.signalAt, signal.time + scanStep);
+  assert.equal(evaluateTradeScan(d, options).status, 'match');
+  assert.deepEqual(prepareTradeSnapshot({ ...d, replayAt: scanNow + 1 }, options), { status: 'unavailable', reason: 'replay-unconfirmed' });
+  assert.deepEqual(prepareTradeSnapshot({ ...d, bars: [] }, options), { status: 'unavailable', reason: 'replay-no-history' });
+  assert.equal(prepareTradeSnapshot({ ...d, meta: { regularSession: null } }, options).status, 'closed');
+});
+
+test('replay can evaluate an hourly candle shortened by the end of a session', () => {
+  const start = scanStart;
+  const end = start + 90 * 60;
+  const d = { bars: [scanBar(start, 100, 104, 99, 102), scanBar(start + 3600, 102, 106, 101, 104)],
+    meta: { regularSession: { start, end } } };
+  const beforeClose = prepareTradeSnapshot({ ...d, replayAt: end - 1 }, { now: end - 1, step: 3600, replay: true });
+  assert.equal(beforeClose.bars.length, 1);
+  const atClose = prepareTradeSnapshot({ ...d, replayAt: end }, { now: end, step: 3600, replay: true });
+  assert.equal(atClose.bars.length, 2);
+  assert.equal(atClose.observation.signalAt, end);
+});
+
+test('trade finder can identify a first opening retest on a continuous market', () => {
+  const opening = 1_800_000_000 - 1_800_000_000 % 86400;
+  const day = Array.from({ length: 6 }, (_, i) => scanBar(opening + i * scanStep, 100, 101, 99.9, 100.8));
+  day.push(scanBar(opening + 6 * scanStep, 100.8, 101.7, 100.75, 101.55));
+  day.push(scanBar(opening + 7 * scanStep, 101.01, 101.45, 100.99, 101.42, 190));
+  const historical = Array.from({ length: 5 }, (_, i) => scanBar(opening - 1800 + i * scanStep, 102, i === 2 ? 106 : 103, 101, 102));
+  const data = { bars: [...historical, ...day], continuous: true };
+  const options = { now: opening + 8 * scanStep + 5, step: scanStep };
+  const result = evaluateTradeScan(data, options);
+  assert.equal(result.status, 'match');
+  assert.equal(result.setup.kind, 'opening-retest');
+  assert.equal(evaluateTradeScan(data, { ...options, costBps: 100 }).status, 'no-setup');
+});
+
+test('trade finder reports why a watched market did not qualify without publishing a trade plan', () => {
+  const d = scanFixture();
+  const options = { now: scanNow, step: scanStep };
+  const cost = evaluateTradeScan(d, { ...options, costBps: 100 });
+  assert.equal(cost.status, 'no-setup');
+  assert.equal(cost.reason, 'low-reward');
+  assert.ok(cost.observation.ratio < 3);
+  assert.equal(cost.setup, undefined);
+
+  d.bars.at(-1).volume = 115;
+  const quiet = evaluateTradeScan(d, options);
+  assert.equal(quiet.reason, 'quiet-volume');
+  assert.equal(quiet.observation.relativeVolume, 1.15);
+  assert.equal(quiet.observation.price, d.bars.at(-1).close);
+  assert.equal(quiet.setup, undefined);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

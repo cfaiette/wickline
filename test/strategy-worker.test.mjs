@@ -9,7 +9,7 @@ const check = (name, cond, detail = '') => {
 let reply = null;
 globalThis.self = { postMessage: (m) => { reply = m; } };
 await import('../public/js/script-worker.js');
-const run = (code, n = 400, ctx = {}) => {
+const run = (code, n = 400, ctx = {}, fixture = null) => {
   const data = { time: [], open: [], high: [], low: [], close: [], volume: [] };
   let p = 100;
   for (let i = 0; i < n; i++) {
@@ -19,7 +19,7 @@ const run = (code, n = 400, ctx = {}) => {
     data.volume.push(i % 23 === 0 ? 6000 : 1000); // occasional volume spikes
     p = c;
   }
-  const packed = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, Float64Array.from(v)]));
+  const packed = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, fixture ? Float64Array.from(fixture, (b) => b[k]) : Float64Array.from(v)]));
   self.onmessage({ data: { id: 1, code, data: packed, inputs: {}, ctx: { tfSec: 3600, ...ctx } } });
   return reply;
 };
@@ -83,13 +83,82 @@ console.log('every starter template runs');
   globalThis.window = { addEventListener() {} };
   globalThis.localStorage = { getItem: () => null, setItem() {} };
   const { TEMPLATES } = await import('../public/js/scripts.js');
+  const { isScreenerScript, SCREENER_INTERVALS } = await import('../public/js/screener-script.js');
   for (const t of TEMPLATES) {
+    if (isScreenerScript(t.code)) {
+      const describe = run(t.code, 0, { screenerMode: 'describe' });
+      const step = SCREENER_INTERVALS[describe.result?.screener.timeframe];
+      const r = run(t.code, 600, { screenerMode: 'scan', market: { step, costBps: 4 } });
+      check(t.name, describe.ok && r.ok, describe.error ?? r.error);
+      continue;
+    }
     const r = run(t.code, 600);
     const s = r.result?.strategy;
     const output = r.ok && (r.result.plots.length > 0 || r.result.markers.length > 0);
     check(`${t.name}`, output && (!s || s.trades.length + s.openTrades.length > 0),
       r.ok ? `plots=${r.result.plots.length} markers=${r.result.markers.length} trades=${s?.trades.length}` : r.error);
   }
+}
+
+console.log('screener strategies');
+{
+  const { sanitizeResult } = await import('../public/js/script-sanitize.js');
+  const { isScreenerScript } = await import('../public/js/screener-script.js');
+  const code = `screener('Test', { timeframe: '1h' }, ({ bars, symbol, group }) => {
+    if (symbol !== 'YAHOO:SPY' || group !== 'etfs') return false;
+    const entry = bars.at(-1).close;
+    return { side: 'long', entry, stop: entry - 1, target: entry + 4, score: 70 };
+  });`;
+  const describe = run(code, 0, { screenerMode: 'describe' });
+  check('reads timeframe without invoking filter', describe.result?.screener.timeframe === '1h' && !describe.result.screener.scan);
+  const market = { symbol: 'YAHOO:SPY', group: 'etfs', step: 3600, costBps: 4 };
+  const scan = run(code, 12, { screenerMode: 'scan', market });
+  const setup = scan.ok && sanitizeResult(scan.result, { bars: 12 }).screener.scan.setup;
+  check('returns a ranked setup with Net R after costs', setup?.direction === 1 && setup.ratio > 3 && setup.ratio < 4 && setup.score === 70);
+  check('filters the market', run(code, 12, { screenerMode: 'scan', market: { ...market, group: 'us' } }).result?.screener.scan.status === 'no-setup');
+  const boolean = run("screener('Boolean', { timeframe: '1h' }, () => true)", 12, { screenerMode: 'scan', market });
+  check('accepts a match without trade levels', boolean.result?.screener.scan.status === 'match' && !('entry' in boolean.result.screener.scan.setup));
+  check('rejects timeframe mismatches', !run(code, 12, { screenerMode: 'scan', market: { ...market, step: 300 } }).ok);
+  check('rejects unsupported timeframes', !run(code.replace('1h', '1D'), 0, { screenerMode: 'describe' }).ok);
+  check('rejects invalid trade levels', !run(code.replace('entry + 4', 'entry - 4'), 12, { screenerMode: 'scan', market }).ok);
+  check('rejects screener scripts on charts', /run in Trade Finder/.test(run(code).error));
+  check('ignores declarations in comments and strings', !isScreenerScript("/*\nscreener('Comment');\n*/\nconst x = `\nscreener('String');\n`"));
+}
+
+console.log('opening-range retest');
+{
+  const { OPENING_RANGE_RETEST } = await import('../public/js/opening-range-retest.js');
+  const { sanitizeResult } = await import('../public/js/script-sanitize.js');
+  const start = 1_800_028_800;
+  const candle = (time, open, high, low, close, volume = 100) => ({ time, open, high, low, close, volume });
+  const prior = Array.from({ length: 10 }, (_, i) => candle(start - 86400 + i * 300, 100, i === 4 ? 101.9 : 100.3, 99.8, 100.1));
+  const bars = [...prior,
+    candle(start, 100, 100.4, 99.7, 100.1), candle(start + 300, 100.1, 100.3, 99.9, 100.15),
+    candle(start + 600, 100.15, 100.4, 100, 100.3), candle(start + 900, 100.3, 100.85, 100.29, 100.8, 200),
+    candle(start + 1200, 100.46, 100.63, 100.39, 100.59),
+  ];
+  const evaluate = (fixture, { entry = fixture.at(-1).close, costBps = 4 } = {}) => {
+    const signalAt = fixture.at(-1).time + 300;
+    const market = { step: 300, now: signalAt, signalAt, sessionStart: start, price: entry, costBps };
+    const r = run(OPENING_RANGE_RETEST.code, 0, { screenerMode: 'scan', market }, fixture);
+    return r.ok ? sanitizeResult(r.result, { bars: fixture.length }).screener.scan : { status: r.error };
+  };
+  const long = evaluate(bars);
+  check('first confirmed long retest has at least 3R net to prior swing', long.setup?.direction === 1 && long.setup.target === 101.9
+    && long.setup.stop < 100.39 && long.setup.ratio >= 3, long.status);
+  const short = evaluate(bars.map((b) => candle(b.time, 200 - b.open, 200 - b.low, 200 - b.high, 200 - b.close, b.volume)));
+  check('short retest mirrors the long rules', short.setup?.direction === -1 && Math.abs(short.setup.target - 98.1) < 1e-6
+    && short.setup.stop > 99.61 && short.setup.ratio >= 3, short.status);
+  check('rejects weak breakout volume', evaluate(bars.map((b) => b.time === start + 900 ? { ...b, volume: 100 } : b)).status === 'no-setup');
+  const sameTime = [candle(start - 2 * 86400 + 900, 100, 100.3, 99.8, 100.1),
+    ...bars.map((b) => b.time < start + 900 && b.time !== start - 86400 + 900 ? { ...b, volume: 400 } : b)];
+  check('uses comparable prior volume when opening volume is elevated', evaluate(sameTime).setup?.relativeVolume === 2);
+  check('rejects a second retest', evaluate([...bars, { ...bars.at(-1), time: start + 1500 }]).status === 'no-setup');
+  check('rejects chasing a retest', evaluate(bars, { entry: 100.9 }).status === 'no-setup');
+  check('rejects a nearer opposing swing without enough room', evaluate(bars.map((b) => b.high === 101.9 ? { ...b, high: 101.2 } : b)).status === 'no-setup');
+  const nearThreeR = bars.map((b) => b.high === 101.9 ? { ...b, high: 101.57 } : b);
+  check('applies the 3R minimum after costs', evaluate(nearThreeR).setup?.ratio >= 3
+    && evaluate(nearThreeR, { costBps: 10 }).status === 'no-setup');
 }
 
 console.log('every community script runs');

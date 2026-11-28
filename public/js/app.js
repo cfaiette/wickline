@@ -23,6 +23,7 @@ import { AlertManager, CONDITIONS, alertText, chime } from './alerts.js';
 import { ScriptEditor } from './script-editor.js';
 import { StrategyTester } from './strategy-tester.js';
 import { scriptStore, TEMPLATES } from './scripts.js';
+import { isScreenerScript } from './screener-script.js';
 import {
   loadCommunity, communityHtml, communityCount, communityEntry, installedCopy, installCommunity, fetchCommunityCode,
   setCommunityView, likeUrl, isOfficial, authorLabel,
@@ -190,7 +191,10 @@ function createView(state) {
     onUpdate: (x) => { if (x === activeView) syncTitle(); trading.onChartUpdate(x); },
     onReplay: (x, event, payload) => {
       trading.onReplay(x, event, payload);
-      if (x === activeView) { syncHeader(); syncStatus(); syncTitle(); }
+      if (x === activeView) {
+        syncHeader(); syncStatus(); syncTitle();
+        screener.setReplayTime(x.replay?.clock ?? null);
+      }
     },
     onPaperDrag: (x, id, price) => trading.onDrag(x, id, price),
     onQuickTrade: (x, side, qty) => { setActive(x); trading.quickTrade(x, side, qty); },
@@ -351,6 +355,7 @@ function setActive(v, force = false) {
   newsPanel.syncSymbol();
   optionsPanel.syncSymbol();
   trading.onViewChange(v);
+  screener.setReplayTime(v.replay?.clock ?? null);
   saveWorkspace();
 }
 
@@ -920,8 +925,9 @@ const catLabel = (c) => (c === 'All' ? t('common.all') : c === 'My scripts' ? t(
 function renderIndicatorList() {
   const f = $('#ind-search').value.trim().toLowerCase();
   const cats = ['All', ...CATEGORIES, 'My scripts', 'Community'];
+  const chartScripts = scriptStore.list().filter((s) => !isScreenerScript(s.code));
   $('#ind-cats').innerHTML = cats.map((c) => {
-    const count = c === 'All' ? Object.keys(INDICATORS).length : c === 'My scripts' ? scriptStore.list().length
+    const count = c === 'All' ? Object.keys(INDICATORS).length : c === 'My scripts' ? chartScripts.length
       : c === 'Community' ? (communityCount() ?? '')
         : Object.values(INDICATORS).filter((d) => d.category === c).length;
     return `<button data-cat="${esc(c)}" class="${c === indCat ? 'on' : ''}">${esc(catLabel(c))}<small>${count}</small></button>`;
@@ -934,7 +940,7 @@ function renderIndicatorList() {
   const match = (name, extra = '') => !f || name.toLowerCase().includes(f) || extra.toLowerCase().includes(f);
   let html = '';
   if (indCat === 'My scripts' || (indCat === 'All' && f)) {
-    const scripts = scriptStore.list().filter((s) => match(s.name)).sort((a, b) => a.name.localeCompare(b.name));
+    const scripts = chartScripts.filter((s) => match(s.name)).sort((a, b) => a.name.localeCompare(b.name));
     if (indCat === 'My scripts') {
       html += `<button class="ind-item ind-new" data-new="1"><span class="ind-name">${esc(t('app.ind.newScript'))}</span>
         <span class="ind-desc">${esc(t('app.ind.newScriptDesc'))}</span></button>`;
@@ -1082,7 +1088,12 @@ $('#rp-btn').addEventListener('click', () => {
 
 // Screener: rows open on the active chart.
 const screener = new Screener({
-  onPick: (full) => activeView?.setSymbol(full),
+  onPick: (full, tf) => activeView?.setSymbol(full, tf),
+  onNewStrategy: () => {
+    if (!editor.confirmDiscard()) return;
+    editor.loadTemplate(TEMPLATES.find((tpl) => isScreenerScript(tpl.code)));
+    editor.open();
+  },
   getActiveSymbol: () => activeView?.state.symbol.replace(/^YAHOO:/, ''),
 });
 $('#sc-btn').addEventListener('click', () => screener.toggle());

@@ -152,11 +152,16 @@
       <div class="ed-resize" title="Drag to resize" data-i18n-title="common.dragToResize"></div>
       <div class="ed-bar">
         <span class="ed-title" data-i18n="app.sc.title">Screener</span>
+        <div class="st-tabs" role="group" aria-label="Screener view">
+          <button type="button" data-sc-view="stocks" class="on" aria-pressed="true">Stocks</button>
+          <button type="button" data-sc-view="trades" aria-pressed="false">Trade Finder</button>
+        </div>
         <span class="muted sc-sub" data-i18n="app.sc.sub">US stocks · click a row to open its chart, then use ↑ ↓ to flip through</span>
         <span class="spacer"></span>
         <button id="sc-close" class="tb-btn icon" title="Close" aria-label="Close" data-i18n-title="common.close" data-i18n-aria-label="common.close">×</button>
       </div>
       <div id="sc-body" class="sc-body"></div>
+      <div id="sc-trades" class="sc-body" hidden></div>
     </section>
     <section id="heatmap" class="editor heatmap" hidden aria-label="Heatmap" data-i18n-aria-label="app.hm.title">
       <div class="ed-resize" title="Drag to resize" data-i18n-title="common.dragToResize"></div>
@@ -227,6 +232,7 @@
         <span class="spacer"></span>
         <button id="st-close" class="tb-btn icon" title="Close" aria-label="Close" data-i18n-title="common.close" data-i18n-aria-label="common.close">×</button>
       </div>
+      <div id="st-notice" class="st-notice" role="status" hidden></div>
       <div id="st-content" class="st-content"></div>
     </section>
   </main>
