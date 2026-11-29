@@ -262,6 +262,7 @@ export default {
   'app.side.watchlist': 'Watchlist',
   'app.side.markets': 'Mercati',
   'app.side.alerts': 'Avvisi',
+  'app.side.paper': 'Simulazione',
   'app.wl.browse': 'Sfoglia tutti i mercati (15.000+) →',
   'app.wl.browseTip': 'Ogni azione ed ETF USA, ogni coppia crypto, più indici mondiali, forex, future e altro',
   'app.wl.add': 'Aggiungi simbolo',

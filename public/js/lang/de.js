@@ -262,6 +262,7 @@ export default {
   'app.side.watchlist': 'Watchlist',
   'app.side.markets': 'Märkte',
   'app.side.alerts': 'Alarme',
+  'app.side.paper': 'Demohandel',
   'app.wl.browse': 'Alle Märkte durchsuchen (15.000+) →',
   'app.wl.browseTip': 'Jede US-Aktie und jeder ETF, jedes Krypto-Paar, dazu Weltindizes, Forex, Futures und mehr',
   'app.wl.add': 'Symbol hinzufügen',

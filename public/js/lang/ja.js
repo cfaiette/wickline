@@ -262,6 +262,7 @@ export default {
   'app.side.watchlist': 'ウォッチリスト',
   'app.side.markets': 'マーケット',
   'app.side.alerts': 'アラート',
+  'app.side.paper': 'デモ取引',
   'app.wl.browse': 'すべての市場を見る（15,000+）→',
   'app.wl.browseTip': '米国の全株式・ETF、全暗号資産ペアに加え、世界の指数、FX、先物など',
   'app.wl.add': '銘柄を追加',

@@ -4,12 +4,37 @@ import assert from 'node:assert/strict';
 import { rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
 import { applyScreen, IDEAS, fmtCap } from '../public/js/screener.js';
 import { evaluateTradeScan, prepareTradeSnapshot } from '../public/js/trade-scan.js';
+import { compareTradeRows, prioritizeTradeMarkets, TradeFinder } from '../public/js/trade-finder.js';
+import { loadTradeSnapshot } from '../public/js/datafeed.js';
 
 let failed = 0;
 const test = (name, fn) => {
   try { fn(); console.log(`  ok   ${name}`); } catch (e) { failed++; console.log(`  FAIL ${name}\n       ${e.message}`); }
 };
 const NOW = 1_800_000_000;
+
+test('Trade Finder ranks by the deepest passed gate and sorts peers on their next gate', () => {
+  const gates = [{ format: 'multiple', order: 'desc' }, { format: 'number', order: 'asc' }, { format: 'r', order: 'desc' }];
+  const example = (name, ...values) => ({ name, status: 'no-setup', gates: values.map((value, i) => ({ value, passed: i < values.length - 1 })) });
+  const rows = [example('low volume', 0.34), example('wide spread', 3, 4), example('low R', 1.25, 2, 1.1),
+    example('high volume', 1.2), example('tight spread', 1.3, 2), example('high R', 1.25, 2, 2.5), example('missing volume', null)];
+  rows.sort((a, b) => compareTradeRows(a, b, gates));
+  assert.deepEqual(rows.map(({ name }) => name), ['high R', 'low R', 'tight spread', 'wide spread', 'high volume', 'low volume', 'missing volume']);
+});
+
+test('previous-bar gate progress sets the fetch order ahead of the active chart', () => {
+  const markets = ['active', 'one', 'two', 'near', 'unknown'].map((full) => ({ full }));
+  const gates = Array.from({ length: 3 }, () => ({ format: 'number', order: 'desc' }));
+  const pass = { passed: true, value: 1 };
+  const row = (...gates) => ({ status: 'no-setup', gates });
+  const previous = new Map([
+    ['one', row(pass, { passed: false, value: 0.2 })],
+    ['two', row(pass, pass, { passed: false, value: 0.1 })],
+    ['near', row(pass, { passed: false, value: 0.8 })],
+  ]);
+  prioritizeTradeMarkets(markets, previous, gates, 'active');
+  assert.deepEqual(markets.map(({ full }) => full), ['two', 'near', 'one', 'active', 'unknown']);
+});
 
 test('RSI: 100 on a steady rise, 0 on a steady fall, 50 when flat', () => {
   const rise = Array.from({ length: 30 }, (_, i) => 100 + i);
@@ -232,6 +257,21 @@ test('replay uses only candles completed by the replay clock and ignores live qu
   assert.equal(prepareTradeSnapshot({ ...d, meta: { regularSession: null } }, options).status, 'closed');
 });
 
+test('opening-range replay distinguishes the first candle, warmup, and missing candles', () => {
+  const d = scanFixture();
+  const evaluateAt = (now) => evaluateTradeScan({ ...d, replayAt: now }, { now, step: scanStep, replay: true });
+  assert.deepEqual(evaluateAt(scanStart), { status: 'warming', reason: 'first-candle' });
+  const atThirdClose = scanStart + 3 * scanStep;
+  const warmup = evaluateAt(atThirdClose);
+  assert.equal(warmup.reason, 'opening-warmup');
+  assert.equal(warmup.observation.completedCandles, 3);
+  assert.equal(warmup.observation.signalAt, atThirdClose);
+  const atFourthClose = scanStart + 4 * scanStep;
+  assert.equal(evaluateAt(atFourthClose).status, 'no-setup');
+  d.bars = d.bars.filter((bar) => bar.time !== scanStart + scanStep);
+  assert.equal(evaluateAt(atFourthClose).reason, 'candle-gap');
+});
+
 test('replay can evaluate an hourly candle shortened by the end of a session', () => {
   const start = scanStart;
   const end = start + 90 * 60;
@@ -274,6 +314,90 @@ test('trade finder reports why a watched market did not qualify without publishi
   assert.equal(quiet.observation.price, d.bars.at(-1).close);
   assert.equal(quiet.setup, undefined);
 });
+
+{
+  const now = Date.UTC(2026, 10, 17, 16, 55) / 1000;
+  const requests = [];
+  const priorController = new AbortController();
+  const attributes = new Map();
+  const scanLabel = {};
+  const spinner = {};
+  const progress = { removeAttribute(key) { delete this[key]; } };
+  let savedEnabled;
+  let renderedRows;
+  const finder = Object.assign(Object.create(TradeFinder.prototype), {
+    active: true, scanEnabled: true, replayAt: now - 600, controller: priorController,
+    results: new Map([['YAHOO:IWM', { status: 'match' }]]), status: {}, doneButton: {}, scanLabel, spinner, progress,
+    scanButton: { setAttribute: (key, value) => attributes.set(key, value) },
+    renderResults(rows) { renderedRows = rows; },
+    save() { savedEnabled = this.scanEnabled; },
+    runScan(signal, at) { requests.push({ signal, at }); },
+  });
+  finder.setReplayTime(now - 300, -5 * 3600, 'YAHOO:IWM');
+  finder.setReplayTime(now, -5 * 3600, 'YAHOO:IWM');
+  const cleared = finder.results.size === 0;
+  const pendingLabel = finder.status.textContent;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  test('advancing replay cancels the running scan and scans only the latest clock', () => {
+    assert.ok(priorController.signal.aborted);
+    assert.ok(cleared);
+    assert.match(pendingLabel, /2026-11-17 11:55/);
+    assert.deepEqual(requests.map(({ at }) => at), [now]);
+    assert.equal(requests[0].signal.aborted, false);
+  });
+  finder.results = new Map([['YAHOO:IWM', { status: 'match' }], ['YAHOO:SPY', { status: 'checking' }]]);
+  finder.toggleScan();
+  finder.setReplayTime(now + 300, -5 * 3600, 'YAHOO:IWM');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  test('Scan Off cancels work, keeps finished rows, and prevents replay rescans', () => {
+    assert.equal(scanLabel.textContent, 'Scan Off');
+    assert.equal(attributes.get('aria-checked'), 'false');
+    assert.equal(savedEnabled, false);
+    assert.ok(requests[0].signal.aborted);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(renderedRows, [{ status: 'match' }]);
+    assert.ok(spinner.hidden && progress.hidden);
+  });
+  finder.toggleScan();
+  test('Scan On starts scanning the latest replay time', () => {
+    assert.equal(scanLabel.textContent, 'Scan On');
+    assert.equal(attributes.get('aria-checked'), 'true');
+    assert.equal(savedEnabled, true);
+    assert.equal(requests.at(-1).at, now + 300);
+    assert.equal(requests.at(-1).signal.aborted, false);
+    assert.equal(spinner.hidden, false);
+    assert.equal(progress.value, undefined);
+  });
+  test('progress shows the checked count and stops spinning at completion', () => {
+    finder.showScanProgress(4, 20);
+    assert.deepEqual([progress.value, progress.max, progress.hidden, spinner.hidden], [4, 20, false, false]);
+    finder.showScanProgress(20, 20);
+    assert.deepEqual([progress.value, progress.hidden, spinner.hidden], [20, false, true]);
+  });
+  finder.close();
+}
+
+{
+  const fetchOriginal = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    const query = new URL(url, 'http://localhost/').searchParams;
+    const at = query.has('at') ? Number(query.get('at')) : null;
+    calls.push(at);
+    return Response.json({ replayAt: at, bars: [{ time: at ? at - 300 : 0 }] });
+  };
+  try {
+    for (const at of [scanNow, scanNow, scanNow + 300, scanNow, null, null]) {
+      const result = await loadTradeSnapshot('YAHOO:REPLAYCACHE', '5m', undefined, at);
+      assert.equal(result.replayAt, at);
+    }
+    test('cached candle snapshots match the exact replay cutoff and live requests refresh', () => {
+      assert.deepEqual(calls, [scanNow, scanNow + 300, null, null]);
+    });
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+}
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exitCode = failed ? 1 : 0;

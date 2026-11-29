@@ -3,7 +3,7 @@
 import { uid } from './util.js';
 import { sanitizeResult } from './script-sanitize.js';
 import { t } from './i18n.js';
-import { SCREENER_TEMPLATE } from './screener-script.js';
+import { PRICE_ONLY_SCREENER, SCREENER_TEMPLATE } from './screener-script.js';
 import { OPENING_RANGE_RETEST } from './opening-range-retest.js';
 
 const KEY = 'wickline.scripts';
@@ -647,4 +647,5 @@ if (showMarkers) {
   },
   OPENING_RANGE_RETEST,
   SCREENER_TEMPLATE,
+  PRICE_ONLY_SCREENER,
 ].map((tpl) => ({ ...tpl, name: /^\s*strategy\(/m.test(tpl.code) ? t('scr.tpl.strategy', { name: tpl.label }) : tpl.label }));

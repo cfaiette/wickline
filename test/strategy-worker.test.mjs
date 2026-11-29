@@ -123,6 +123,45 @@ console.log('screener strategies');
   check('rejects invalid trade levels', !run(code.replace('entry + 4', 'entry - 4'), 12, { screenerMode: 'scan', market }).ok);
   check('rejects screener scripts on charts', /run in Trade Finder/.test(run(code).error));
   check('ignores declarations in comments and strings', !isScreenerScript("/*\nscreener('Comment');\n*/\nconst x = `\nscreener('String');\n`"));
+  const gated = `screener('Gated', { timeframe: '1h', gates: [
+    { key: 'volume', label: 'Volume' }, { key: 'strength', label: 'Strength', format: 'percent' },
+  ] }, ({ gate }) => gate('volume', 1.3, true) && gate('strength', 0.55, false));`;
+  const gatedScan = run(gated, 12, { screenerMode: 'scan', market });
+  const gateResult = gatedScan.ok && sanitizeResult(gatedScan.result, { bars: 12 }).screener;
+  check('reports ordered columns and a failed gate on a non-match', gateResult?.gates[1]?.label === 'Strength'
+    && gateResult?.scan.status === 'no-setup' && gateResult.scan.gates[0]?.passed === true
+    && gateResult.scan.gates[1]?.value === 0.55 && gateResult.scan.gates[1]?.passed === false);
+  check('rejects an out-of-order gate', !run(gated.replace("gate('volume'", "gate('strength'"), 12, { screenerMode: 'scan', market }).ok);
+  check('rejects a match that skips a declared gate', !run(gated.replace(" && gate('strength', 0.55, false)", ''), 12, { screenerMode: 'scan', market }).ok);
+}
+
+console.log('price-only opening range and breakout');
+{
+  const { DEFAULT_SCREENER, PRICE_ONLY_SCREENER } = await import('../public/js/screener-script.js');
+  const { sanitizeResult } = await import('../public/js/script-sanitize.js');
+  const start = 1_800_028_800;
+  const bar = (time, open, high, low, close, volume) => ({ time, open, high, low, close, volume });
+  const history = Array.from({ length: 5 }, (_, i) => bar(start - 86400 + i * 300, 101, i === 2 ? 106 : 102, 99, 101, 100));
+  const session = Array.from({ length: 12 }, (_, i) => bar(start + i * 300, 100.2, 100.9, 100, 100.5, 100));
+  const bars = [...history, ...session, bar(start + 3600, 100.8, 101.4, 100.7, 101.35, 40)];
+  const signalAt = start + 3900;
+  const market = { symbol: 'YAHOO:SPY', group: 'etfs', step: 300, sessionStart: start, now: signalAt, signalAt,
+    price: 101.35, costBps: 4 };
+  const evaluate = (strategy, fixture, current = market) => {
+    const result = run(strategy.code, 0, { screenerMode: 'scan', market: current }, fixture);
+    return result.ok ? sanitizeResult(result.result, { bars: fixture.length }).screener : null;
+  };
+  const original = evaluate(DEFAULT_SCREENER, bars);
+  const priceOnly = evaluate(PRICE_ONLY_SCREENER, bars);
+  const noVolume = evaluate(PRICE_ONLY_SCREENER, bars.map(({ volume, ...candle }) => candle));
+  const highCost = evaluate(PRICE_ONLY_SCREENER, bars, { ...market, costBps: 100 });
+  check('low volume still fails the original strategy', original?.scan.reason === 'quiet-volume');
+  check('price-only strategy passes the four price gates on a quiet breakout', priceOnly?.useRelativeVolume === false
+    && priceOnly.scan.status === 'match' && priceOnly.gates.length === 4 && priceOnly.scan.gates.every((gate) => gate.passed));
+  check('missing volume leaves the price-only score and trade levels identical', priceOnly?.scan.status === 'match'
+    && JSON.stringify(noVolume?.scan) === JSON.stringify(priceOnly.scan));
+  check('price-only strategy still requires 3R after costs', highCost?.scan.reason === 'low-reward'
+    && highCost.scan.gates.at(-1)?.key === 'ratio' && highCost.scan.gates.at(-1)?.passed === false);
 }
 
 console.log('opening-range retest');

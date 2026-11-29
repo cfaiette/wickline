@@ -79,11 +79,22 @@ strategy.exit({ stopLoss: 2, takeProfit: 4 })</pre>
 <p>${t('ed.doc.onBar')}</p>
 <p class="ed-note">${t('ed.doc.fills')}</p>
 <h4>Screener Strategies</h4>
-<pre>screener('Green candle', { timeframe: '15m' }, ({ bars }) => {
+<pre>screener('Active green candle', { timeframe: '15m', gates: [
+  { key: 'volume', label: 'Volume', order: 'desc' },
+  { key: 'change', label: 'Candle change', format: 'percent' },
+] }, ({ bars, gate }) => {
   const last = bars.at(-1);
-  return last.close &gt; last.open;
+  if (!gate('volume', last.volume, last.volume &gt;= 10000)) return false;
+  const change = last.close / last.open - 1;
+  return gate('change', change, change &gt; 0);
 });</pre>
 <p>Save the script and select it in Trade Finder. Supported candle intervals are ${SCREENER_TIMEFRAMES}.</p>
+<p>Declare <code>gates</code> in priority order to add columns. Call <code>gate(key, value, passed)</code> in that order and return
+<code>false</code> on the first failure. A match must pass every declared gate. Trade Finder ranks by the number of gates passed,
+then by the next gate's value. Use <code>order: 'asc'</code> when smaller values are better. Formats are <code>number</code>,
+<code>percent</code> (0.65 displays as 65%), <code>multiple</code>, <code>r</code>, and <code>check</code> (pass/fail only).</p>
+<p>Set <code>useRelativeVolume: false</code> to hide the relative-volume column and have <code>market.openingRange3R(gate)</code>
+skip the volume gate and score from price data.</p>
 <p>The filter runs once per market with completed OHLCV <code>bars</code> in UTC seconds,
 plus <code>symbol</code>, <code>group</code>, <code>timeframe</code>, <code>step</code>, <code>now</code>,
 <code>sessionStart</code>, <code>signalAt</code> (latest candle close time), <code>price</code> (latest available), and <code>costBps</code>.

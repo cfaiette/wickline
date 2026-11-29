@@ -264,6 +264,7 @@ export default {
   'app.side.watchlist': 'Watchlist',
   'app.side.markets': 'Markets',
   'app.side.alerts': 'Alerts',
+  'app.side.paper': 'Paper Trade',
   'app.wl.browse': 'Browse all markets (15,000+) →',
   'app.wl.browseTip': 'Every US stock and ETF, every crypto pair, plus world indices, forex, futures and more',
   'app.wl.add': 'Add symbol',

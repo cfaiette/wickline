@@ -638,6 +638,45 @@ export function createFeed(symbol, tf) {
 
 /** Small regular-session candle snapshot for the trade scanner, without live subscriptions. */
 export async function loadTradeSnapshot(full, tf, signal, replayAt = null) {
+  signal?.throwIfAborted();
+  if (replayAt == null) return fetchTradeSnapshot(full, tf, signal, replayAt);
+  // Moving backwards through a normalized snapshot can expose corrections based on later bars.
+  // Reuse normalized data only for the exact cutoff that the provider confirmed.
+  const key = `${apiUrl('')}|${full}|${tf}|${replayAt}`;
+  const cached = tradeSnapshots.get(key);
+  if (cached) {
+    tradeSnapshots.delete(key);
+    tradeSnapshotBars -= cached.snapshot.bars.length;
+    if (cached.expires > Date.now()) {
+      rememberTradeSnapshot(key, cached);
+      return cached.snapshot;
+    }
+  }
+  const snapshot = await fetchTradeSnapshot(full, tf, signal, replayAt);
+  signal?.throwIfAborted();
+  if (snapshot?.replayAt === replayAt && snapshot.bars?.length) {
+    rememberTradeSnapshot(key, { snapshot, expires: Date.now() + 10 * 60000 });
+  }
+  return snapshot;
+}
+
+const tradeSnapshots = new Map();
+const MAX_TRADE_SNAPSHOT_BARS = 160000;
+let tradeSnapshotBars = 0;
+
+function rememberTradeSnapshot(key, entry) {
+  const previous = tradeSnapshots.get(key);
+  if (previous) tradeSnapshotBars -= previous.snapshot.bars.length;
+  tradeSnapshots.set(key, entry);
+  tradeSnapshotBars += entry.snapshot.bars.length;
+  while (tradeSnapshotBars > MAX_TRADE_SNAPSHOT_BARS || tradeSnapshots.size > 1200) {
+    const oldest = tradeSnapshots.keys().next().value;
+    tradeSnapshotBars -= tradeSnapshots.get(oldest).snapshot.bars.length;
+    tradeSnapshots.delete(oldest);
+  }
+}
+
+async function fetchTradeSnapshot(full, tf, signal, replayAt) {
   const { source, ticker } = parseSymbol(full);
   if (source === 'COINBASE') {
     const feed = new CoinbaseFeed(ticker, tfById(tf));
@@ -647,6 +686,15 @@ export async function loadTradeSnapshot(full, tf, signal, replayAt = null) {
   const query = new URLSearchParams({ symbol: ticker, tf, scan: '1' });
   if (replayAt != null) query.set('at', replayAt);
   return getJson(apiUrl(`api/yahoo/chart?${query}`), { signal });
+}
+
+/** The US stock screener's ranked symbol list, without quotes or technicals. */
+export async function loadScreenerUsStocks(signal) {
+  const data = await getJson(apiUrl('api/screener?market=us&symbols=1'), { signal });
+  // Older Wickline servers ignore the symbols flag and return the full screener response.
+  const rows = Array.isArray(data) ? data : data?.rows;
+  if (!Array.isArray(rows)) throw new Error('Invalid response from the U.S. stock screener');
+  return rows.map(({ s, n }) => ({ full: `YAHOO:${s}`, name: n }));
 }
 
 // ---------------------------------------------------------------------------

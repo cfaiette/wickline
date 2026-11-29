@@ -193,7 +193,7 @@ function createView(state) {
       trading.onReplay(x, event, payload);
       if (x === activeView) {
         syncHeader(); syncStatus(); syncTitle();
-        screener.setReplayTime(x.replay?.clock ?? null);
+        screener.setReplayTime(x.replay?.clock ?? null, x.meta.tzOffset || 0, x.state.symbol);
       }
     },
     onPaperDrag: (x, id, price) => trading.onDrag(x, id, price),
@@ -355,7 +355,7 @@ function setActive(v, force = false) {
   newsPanel.syncSymbol();
   optionsPanel.syncSymbol();
   trading.onViewChange(v);
-  screener.setReplayTime(v.replay?.clock ?? null);
+  screener.setReplayTime(v.replay?.clock ?? null, v.meta.tzOffset || 0, v.state.symbol);
   saveWorkspace();
 }
 
@@ -724,6 +724,7 @@ $('#pop-btn').addEventListener('click', () => activeView && popout(activeView));
 $('#compare-btn').addEventListener('click', () => search.open('compare'));
 $('#wl-btn').addEventListener('click', () => {
   document.body.classList.toggle(window.innerWidth > 900 ? 'wl-closed' : 'wl-open');
+  if (trading.isDocked) trading.refresh(true);
 });
 
 // Theme: light/dark, presets and the user's own colors (js/theme.js)
@@ -1077,7 +1078,12 @@ const trading = new TradingPanel({
   onPick: (full) => activeView?.setSymbol(full),
   evaluate: !POPOUT,
 });
-$('#tr-btn').addEventListener('click', () => trading.toggle());
+$('#tr-btn').addEventListener('click', () => {
+  if (!trading.isDocked) { trading.toggle(); return; }
+  document.body.classList.remove('wl-closed');
+  if (window.innerWidth <= 900) document.body.classList.add('wl-open');
+  trading.refresh(true);
+});
 $('#rp-btn').addEventListener('click', () => {
   const v = activeView;
   if (!v) return;
@@ -1118,7 +1124,7 @@ $('#op-btn').addEventListener('click', () => optionsPanel.toggle());
 scriptStore.onChange(() => { if (!indModal.hidden) renderIndicatorList(); });
 
 // ---------------------------------------------------------------------------
-// Side panel: watchlist, markets, alerts
+// Side panel: watchlist, markets, alerts, paper trading
 // ---------------------------------------------------------------------------
 
 // Symbols and section headings in order (public/js/watchlist.js); collapsed sections by name.
@@ -1252,8 +1258,13 @@ $('#mk-filter').addEventListener('keydown', (e) => e.stopPropagation());
 
 function showTab(tab) {
   store.set('sideTab', tab);
-  document.querySelectorAll('.side-tabs [data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  document.querySelectorAll('.side-tabs [data-tab]').forEach((b) => {
+    const selected = b.dataset.tab === tab;
+    b.classList.toggle('on', selected);
+    b.setAttribute('aria-selected', String(selected));
+  });
   document.querySelectorAll('.side-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
+  trading.setDocked(tab === 'paper');
   if (tab === 'markets') {
     if (marketsLoaded !== mkSelect.value) loadMarketGroup();
     else marketsList.resume();

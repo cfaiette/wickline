@@ -1,6 +1,7 @@
 // Closed-candle screening. All timestamps used here are UTC seconds.
 const DAY = 86400;
 const LOOKBACK = 12;
+export const OPENING_RANGE_MIN_CANDLES = 4;
 const MAX_QUOTE_AGE = 120;
 
 function setupAt(bars, sessionStart, step, direction) {
@@ -62,8 +63,8 @@ export function prepareTradeSnapshot(snapshot, { now, step, costBps = 4, replay 
     ? Math.min(bar.time + step, session.end) : bar.time + step;
   const completed = bars.filter((b) => closeAt(b) <= now);
   const signal = completed.at(-1);
-  if (replay && now < Math.min(session.start + step, session.end) && (!signal || signal.time < session.start)) {
-    return { status: 'warming' };
+  if (now < Math.min(session.start + step, session.end) && (!signal || signal.time < session.start)) {
+    return { status: 'warming', reason: 'first-candle' };
   }
   if (!signal || signal.time < session.start || now - closeAt(signal) > step + 45) return { status: 'stale' };
 
@@ -79,26 +80,35 @@ export function prepareTradeSnapshot(snapshot, { now, step, costBps = 4, replay 
 }
 
 /** A score ranks observable setup features. It has no calibration as a win probability. */
-export function evaluateOpeningRange(bars, { now, step, costBps, sessionStart, precision, forming, signalAt, price: entry }) {
+export function evaluateOpeningRange(bars, { now, step, costBps, sessionStart, precision, forming, signalAt, price: entry },
+  gate = (_key, _value, passed) => passed, useRelativeVolume = true) {
   const signal = bars.at(-1);
   const current = bars.filter((b) => b.time >= sessionStart);
   const sample = current.slice(-LOOKBACK - 1);
   const observation = { price: signal.close, precision, signalAt };
-  if (sample.length < 4 || sample.some((b, i) => b.time !== signal.time - (sample.length - 1 - i) * step)) {
-    return { status: 'warming', observation };
+  if (sample.length < OPENING_RANGE_MIN_CANDLES && now < sessionStart + OPENING_RANGE_MIN_CANDLES * step) {
+    return { status: 'warming', reason: 'opening-warmup', observation: { ...observation, completedCandles: sample.length } };
   }
-  const averageVolume = sample.slice(0, -1).reduce((sum, b) => sum + (Number.isFinite(b.volume) ? Math.max(0, b.volume) : 0), 0) / (sample.length - 1);
-  const relativeVolume = signal.volume / averageVolume;
-  if (Number.isFinite(relativeVolume)) observation.relativeVolume = relativeVolume;
+  if (sample.length < OPENING_RANGE_MIN_CANDLES || sample.some((b, i) => b.time !== signal.time - (sample.length - 1 - i) * step)) {
+    return { status: 'warming', reason: 'candle-gap', observation };
+  }
+  const skip = (reason) => ({ status: 'no-setup', reason, observation });
+  let relativeVolume;
+  if (useRelativeVolume) {
+    const averageVolume = sample.slice(0, -1).reduce((sum, b) => sum + (Number.isFinite(b.volume) ? Math.max(0, b.volume) : 0), 0) / (sample.length - 1);
+    relativeVolume = signal.volume / averageVolume;
+    if (Number.isFinite(relativeVolume)) observation.relativeVolume = relativeVolume;
+    const hasVolume = averageVolume > 0 && Number.isFinite(relativeVolume);
+    if (!gate('relativeVolume', hasVolume ? relativeVolume : null, hasVolume && relativeVolume >= 1.25)) {
+      return skip(hasVolume ? 'quiet-volume' : 'no-volume');
+    }
+  }
   const width = signal.high - signal.low;
   const direction = Math.sign(signal.close - signal.open);
   const strength = (direction > 0 ? signal.close - signal.low : signal.high - signal.close) / width;
-  const skip = (reason) => ({ status: 'no-setup', reason, observation });
-  if (!(averageVolume > 0) || !Number.isFinite(relativeVolume)) return skip('no-volume');
-  if (relativeVolume < 1.25) return skip('quiet-volume');
-  if (!direction || !(width > 0) || !(strength >= 0.65)) return skip('weak-close');
+  if (!gate('closeStrength', direction && width > 0 ? strength : null, direction !== 0 && width > 0 && strength >= 0.65)) return skip('weak-close');
   const setup = setupAt(current, sessionStart, step, direction);
-  if (!setup) return skip('no-break');
+  if (!gate('breakout', null, !!setup)) return skip('no-break');
 
   const stop = (direction > 0 ? signal.low : signal.high) - direction * signal.close * 0.0002;
   const target = nearestLevel(bars.slice(-181, -1), entry, direction, step);
@@ -107,18 +117,21 @@ export function evaluateOpeningRange(bars, { now, step, costBps, sessionStart, p
   const reward = direction * (target - entry) - cost;
   const ratio = reward / (risk + cost);
   const moved = forming && (direction > 0 ? forming.low <= stop || forming.high >= target : forming.high >= stop || forming.low <= target);
-  if (moved || direction * (entry - setup.level) <= 0) return skip('invalidated');
-  if (!(stop > 0) || !(risk > 0) || risk > entry * 0.01) return skip('stop-distance');
-  if (!Number.isFinite(target)) return skip('no-target');
-  if (!(ratio >= 3)) {
+  const validEntry = !moved && direction * (entry - setup.level) > 0;
+  if (!gate('risk', null, validEntry && stop > 0 && risk > 0 && risk <= entry * 0.01)) {
+    return skip(validEntry ? 'stop-distance' : 'invalidated');
+  }
+  const hasTarget = Number.isFinite(target);
+  if (!gate('ratio', hasTarget ? ratio : null, hasTarget && ratio >= 3)) {
+    if (!hasTarget) return skip('no-target');
     observation.ratio = ratio;
     return skip('low-reward');
   }
 
-  const score = Math.round(Math.min(relativeVolume / 3, 1) * 40 + strength * 25
-    + Math.min(ratio / 6, 1) * 25 + (1 - Math.min((now - signalAt) / step, 1)) * 10);
-  return { status: 'match', setup: { ...setup, direction, entry, stop, target, ratio, relativeVolume, score,
-    signalAt, precision } };
+  const priceScore = strength * 25 + Math.min(ratio / 6, 1) * 25 + (1 - Math.min((now - signalAt) / step, 1)) * 10;
+  const score = Math.round(useRelativeVolume ? priceScore + Math.min(relativeVolume / 3, 1) * 40 : priceScore * 100 / 60);
+  return { status: 'match', setup: { ...setup, direction, entry, stop, target, ratio, score, signalAt, precision,
+    ...(useRelativeVolume ? { relativeVolume } : {}) } };
 }
 
 export function evaluateTradeScan(snapshot, options) {

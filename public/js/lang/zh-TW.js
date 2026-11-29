@@ -262,6 +262,7 @@ export default {
   'app.side.watchlist': '自選清單',
   'app.side.markets': '市場',
   'app.side.alerts': '警示',
+  'app.side.paper': '模擬交易',
   'app.wl.browse': '瀏覽所有市場（15,000+）→',
   'app.wl.browseTip': '所有美股與 ETF、所有加密貨幣交易對，以及全球指數、外匯、期貨等',
   'app.wl.add': '新增商品',

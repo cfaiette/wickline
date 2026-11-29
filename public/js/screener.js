@@ -147,7 +147,7 @@ export class Screener {
     else { this.finder.close(); this.openStocks(); }
   }
 
-  setReplayTime(at) { this.finder.setReplayTime(at); }
+  setReplayTime(at, offset, symbol) { this.finder.setReplayTime(at, offset, symbol); }
 
   /** The title bar's note: which market, and how to use the table. */
   renderSub() {

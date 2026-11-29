@@ -262,6 +262,7 @@ export default {
   'app.side.watchlist': '관심종목',
   'app.side.markets': '시장',
   'app.side.alerts': '알림',
+  'app.side.paper': '모의 거래',
   'app.wl.browse': '전체 시장 보기 (15,000+) →',
   'app.wl.browseTip': '미국의 모든 주식과 ETF, 모든 암호화폐 페어, 세계 지수, 외환, 선물 등',
   'app.wl.add': '종목 추가',

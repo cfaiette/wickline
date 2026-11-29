@@ -1,6 +1,7 @@
 // Tests for server.mjs that need no internet: health check, static files, safety checks.
 import assert from 'node:assert/strict';
 import { startServer } from '../server.mjs';
+import { loadScreenerUsStocks } from '../public/js/datafeed.js';
 
 let failed = 0;
 const test = async (name, fn) => {
@@ -68,6 +69,39 @@ await test('chart API wants a symbol', async () => {
   assert.equal(r.status, 400);
 });
 
+await test('the U.S. screener symbol list returns the largest 3,000 eligible stocks', async () => {
+  const rows = Array.from({ length: 3001 }, (_, i) => ({
+    symbol: `T${i}`, name: `Stock ${i}`, lastsale: '$10', marketCap: String(i + 1),
+  }));
+  rows.push({ symbol: 'NOPRICE', lastsale: '$0', marketCap: '1000000' });
+  rows.push({ symbol: 'NOCAP', lastsale: '$10', marketCap: '' });
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith(base)) return fetchOriginal(url, options);
+    assert.equal(new URL(url).hostname, 'api.nasdaq.com');
+    return Response.json({ data: { rows } });
+  };
+  try {
+    const r = await get('/api/screener?market=us&symbols=1');
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), Array.from({ length: 3000 }, (_, i) => ({
+      s: `T${3000 - i}`, n: `Stock ${3000 - i}`,
+    })));
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+await test('Trade Finder can read the stock universe from an older server', async () => {
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ rows: [{ s: 'AAPL', n: 'Apple' }], updated: 1 });
+  try {
+    assert.deepEqual(await loadScreenerUsStocks(), [{ full: 'YAHOO:AAPL', name: 'Apple' }]);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
 await test('scan snapshots only accept the supported intraday timeframes', async () => {
   const r = await get('/api/yahoo/chart?symbol=SPY&tf=1D&scan=1');
   assert.equal(r.status, 400);
@@ -82,6 +116,35 @@ await test('replay snapshots validate the cutoff and report old history as unava
   const r = await get('/api/yahoo/chart?symbol=SPY&tf=1m&scan=1&at=1');
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { bars: [], meta: {}, replayAt: 1 });
+});
+
+await test('successive replay clocks reuse Yahoo history and exclude candles still forming at each cutoff', async () => {
+  const day = Math.floor(Date.now() / 86400000) * 86400 - 86400;
+  const start = day + 14 * 3600 + 1800;
+  const timestamp = [start, start + 300, start + 600];
+  const fetchOriginal = globalThis.fetch;
+  let upstream = 0;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith(base)) return fetchOriginal(url, options);
+    assert.equal(new URL(url).pathname, '/v8/finance/chart/REPLAYTEST');
+    upstream++;
+    const meta = { gmtoffset: -18000, tradingPeriods: [[{ start, end: start + 23400 }]] };
+    const quote = [{ open: [100, 101, 102], high: [101, 102, 103], low: [99, 100, 101], close: [101, 102, 103], volume: [100, 100, 100] }];
+    return Response.json({ chart: { result: [{ meta, timestamp, indicators: { quote } }] } });
+  };
+  try {
+    for (const completed of [1, 2]) {
+      const at = start + completed * 300;
+      const r = await get(`/api/yahoo/chart?symbol=REPLAYTEST&tf=5m&scan=1&at=${at}`);
+      assert.equal(r.status, 200);
+      const snapshot = await r.json();
+      assert.equal(snapshot.replayAt, at);
+      assert.equal(snapshot.bars.length, completed);
+    }
+    assert.equal(upstream, 1);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
 });
 
 await test('options API checks its input, and says when a symbol has no options', async () => {

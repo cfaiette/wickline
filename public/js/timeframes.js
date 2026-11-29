@@ -15,6 +15,11 @@ const MONTH_SEC = 2629800; // an average month, for spacing and countdowns
 const NAMES = { m: 'tf.minutes', h: 'tf.hours', D: 'tf.days', W: 'tf.weeks', M: 'tf.months' }; // "45 minutes", "1 hour"
 const SECONDS = { m: 60, h: 3600, D: DAY, W: 7 * DAY, M: MONTH_SEC };
 
+/** Display the UTC replay clock in the chart's exchange time. */
+export function formatReplayTime(at, offset = 0) {
+  return new Date((at + offset) * 1000).toISOString().slice(0, 16).replace('T', ' ');
+}
+
 /** The timeframe of n units (m, h, D, W or M) in its canonical form, or null if it isn't one. */
 export function makeTf(n, unit) {
   if (!Number.isInteger(n) || n < 1 || !SECONDS[unit]) return null;

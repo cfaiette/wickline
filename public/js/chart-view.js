@@ -4,7 +4,7 @@
 
 import * as LWC from '../vendor/lightweight-charts.mjs';
 import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName } from './datafeed.js';
-import { tfIdOf } from './timeframes.js';
+import { formatReplayTime, tfIdOf } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
 import { DrawingLayer, DRAW_COLORS, SYMBOL_SIZE, TOOLS, isSymbol } from './drawings.js';
 import { applyEntryVisibility, isHidden, setHiddenFlag, syncMarkers } from './entry-visibility.js';
@@ -1844,12 +1844,7 @@ export class ChartView {
     const play = bar.querySelector('[data-rp="play"]');
     play.innerHTML = r.playing ? ICON_PAUSE : ICON_PLAY;
     play.classList.toggle('on', r.playing);
-    const t = this.lastBar?.time;
-    const d = t != null ? new Date(t * 1000) : null;
-    const pad = (x) => String(x).padStart(2, '0');
-    bar.querySelector('.rp-time').textContent = d
-      ? `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}${this.tf.daily ? '' : ` ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`}`
-      : '';
+    bar.querySelector('.rp-time').textContent = formatReplayTime(r.clock, this.meta.tzOffset || 0);
     bar.querySelector('[data-rp="step"]').disabled = r.idx >= r.all.length - 1;
   }
 

@@ -53,9 +53,13 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const YAHOO_HOSTS = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
 const cache = new Map();
 
-async function yahooGet(pathAndQuery, ttlMs) {
-  const hit = cache.get(pathAndQuery);
-  if (hit && Date.now() - hit.t < ttlMs) return hit.data;
+async function yahooGet(pathAndQuery, ttlMs, entries = cache, limit = 400) {
+  const hit = entries.get(pathAndQuery);
+  if (hit && Date.now() - hit.t < ttlMs) {
+    entries.delete(pathAndQuery);
+    entries.set(pathAndQuery, hit);
+    return hit.data;
+  }
 
   let lastErr = new Error('Yahoo request failed');
   for (const host of YAHOO_HOSTS) {
@@ -72,8 +76,9 @@ async function yahooGet(pathAndQuery, ttlMs) {
         if (r.status === 404) break;
         continue;
       }
-      if (cache.size > 400) cache.clear();
-      cache.set(pathAndQuery, { t: Date.now(), data });
+      entries.delete(pathAndQuery);
+      if (entries.size >= limit) entries.delete(entries.keys().next().value);
+      entries.set(pathAndQuery, { t: Date.now(), data });
       return data;
     } catch (e) {
       lastErr = e;
@@ -82,6 +87,23 @@ async function yahooGet(pathAndQuery, ttlMs) {
   // Yahoo rate-limits bursts; serve the last good copy rather than failing.
   if (hit && lastErr.status !== 404) return hit.data;
   throw lastErr;
+}
+
+// Replay steps on the same day share raw Yahoo data. Keep this history separate from live
+// charts, and keep fewer entries for 1m scans because those responses have many more bars.
+const replayChartCaches = { minute: new Map(), other: new Map() };
+const liveScanChartCaches = { minute: new Map(), other: new Map() };
+const pendingScanCharts = new Map();
+
+function loadScanChart(path, interval, ttl, replay) {
+  const pending = pendingScanCharts.get(path);
+  if (pending) return pending;
+  const minute = interval === '1m';
+  const entries = replay ? replayChartCaches : liveScanChartCaches;
+  const request = yahooGet(path, ttl, minute ? entries.minute : entries.other, minute ? 512 : 3200)
+    .finally(() => pendingScanCharts.delete(path));
+  pendingScanCharts.set(path, request);
+  return request;
 }
 
 // Timeframe → Yahoo request settings: yahooPlan() in public/js/timeframes.js. Any timeframe works:
@@ -220,7 +242,8 @@ async function yahooReplaySnapshot(symbol, cfg, at) {
   const params = new URLSearchParams({
     interval: cfg.interval, includePrePost: 'false', period1: start, period2: end,
   });
-  const json = await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, 45000);
+  const json = await loadScanChart(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, cfg.interval,
+    day + DAY <= minute ? 2 * 3600000 : 45000, true);
   const meta = json?.chart?.result?.[0]?.meta;
   const periods = meta?.tradingPeriods;
   const regular = Array.isArray(periods) ? periods : periods?.regular;
@@ -264,7 +287,8 @@ async function yahooChart(symbol, tf, live, prepost = false, scan = false, repla
     return normalizeChart(minute, { spacing: 60, aggregate: size > 60 ? size : 0 });
   };
   if (fromMinutes && /^[A-Z.]{1,6}\d{6}[CP]\d{8}$/.test(symbol)) return minutes();
-  const json = await yahooGet(`/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`, scan ? 45000 : live ? 8000 : 60000);
+  const path = `/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`;
+  const json = scan ? await loadScanChart(path, cfg.interval, 45000, false) : await yahooGet(path, live ? 8000 : 60000);
   const out = normalizeChart(json, { ...cfg, prepost: prepost && !cfg.daily });
   if (fromMinutes && !out.bars.length && out.meta.type === 'OPTION') return { ...out, bars: (await minutes()).bars };
   if (!live && !scan && !cfg.aggregate) return freshenTail(symbol, cfg, json, out, prepost);
@@ -471,14 +495,18 @@ function refreshTechnicals(market, symbols) {
 /** The screener's markets: 'us' (Nasdaq's full list), or a stock market of the heatmap (its largest companies). */
 const isScreenerMarket = (m) => m === 'us' || (Object.hasOwn(HEATMAP_MARKETS, m) && m !== 'crypto');
 
+async function screenerUsStocks() {
+  const { rows } = await loadUniverse('us-stocks');
+  return rows.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m).slice(0, SCREENER_SIZE);
+}
+
 const screenerCache = new Map(); // market -> { t, body }
 async function screener(market = 'us') {
   const hit = screenerCache.get(market);
   if (hit && Date.now() - hit.t < 30000) return hit.body;
   let top, money = {};
   if (market === 'us') {
-    const { rows: all } = await loadUniverse('us-stocks');
-    top = all.filter((r) => r.m > 0 && r.p > 0).sort((a, b) => b.m - a.m).slice(0, SCREENER_SIZE);
+    top = await screenerUsStocks();
   } else {
     const list = await marketStocks(market, { getYahooSession, getUsCountries });
     top = list.rows;
@@ -1052,6 +1080,10 @@ async function handleApi(url, req, res) {
     if (url.pathname === '/api/screener') {
       const market = p.get('market') || 'us';
       if (!isScreenerMarket(market)) return sendJson(res, 400, { error: 'Unknown market' });
+      if (market === 'us' && p.get('symbols') === '1') {
+        const stocks = await screenerUsStocks();
+        return sendJson(res, 200, stocks.map(({ s, n }) => ({ s, n })));
+      }
       const body = await screener(market);
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
       return res.end(body);

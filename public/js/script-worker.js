@@ -4,7 +4,7 @@
 import { TA } from './indicators.js';
 import { runBacktest } from './backtest.js';
 import { LIMITS } from './script-sanitize.js';
-import { screenerMatch, screenerTimeframe, SCREENER_INTERVALS } from './screener-script.js';
+import { screenerGates, screenerMatch, screenerTimeframe, SCREENER_INTERVALS } from './screener-script.js';
 import { evaluateOpeningRange } from './trade-scan.js';
 
 // Scripts can be shared publicly, so take away everything that reaches the network, the app's
@@ -89,29 +89,47 @@ function runScreener(code, data, ctx) {
     if (declaration) throw new Error('Declare one Screener Strategy per script');
     if (typeof name !== 'string' || !name.trim()) throw new Error('Give the Screener Strategy a name');
     if (typeof fn !== 'function') throw new Error('screener() needs a market filter function');
-    declaration = { name: name.trim().slice(0, 100), timeframe: screenerTimeframe(options?.timeframe) };
+    declaration = { name: name.trim().slice(0, 100), timeframe: screenerTimeframe(options?.timeframe), gates: screenerGates(options?.gates),
+      useRelativeVolume: options?.useRelativeVolume !== false };
     filter = fn;
   };
   const names = ['screener', 'ta', ...BLOCKED];
   try {
     compile(names, code)(screener, taForBars(bars));
     if (!declaration) throw new Error('Declare a Screener Strategy with screener()');
-    const result = { meta: { name: declaration.name }, screener: { timeframe: declaration.timeframe }, plots: [] };
+    const { name, timeframe, gates, useRelativeVolume } = declaration;
+    const result = { meta: { name }, screener: { timeframe, gates, useRelativeVolume }, plots: [] };
     if (ctx.screenerMode === 'describe') return { ok: true, result };
 
     if (SCREENER_INTERVALS[declaration.timeframe] !== ctx.market?.step) {
       throw new Error('Screener timeframe changed while scanning');
     }
+    if (ctx.gateKeys && (ctx.gateKeys.length !== declaration.gates.length
+      || declaration.gates.some(({ key }, i) => key !== ctx.gateKeys[i]))) {
+      throw new Error('Screener gates changed while scanning');
+    }
     const { symbol, group, now, step, costBps, sessionStart, signalAt, price } = ctx.market;
+    const outcomes = [];
+    const gate = (key, value, passed) => {
+      if (typeof key !== 'string' || declaration.gates[outcomes.length]?.key !== key || outcomes.at(-1)?.passed === false || typeof passed !== 'boolean') {
+        throw new Error('Evaluate screener gates in order and stop at the first failed gate');
+      }
+      outcomes.push({ key, value: Number.isFinite(value) ? value : null, passed });
+      return passed;
+    };
     let openingRange;
-    const value = filter({ bars, symbol, group, now, step, timeframe: declaration.timeframe, sessionStart, signalAt, price, costBps,
-      openingRange3R: () => (openingRange ??= evaluateOpeningRange(bars, ctx.market)),
+    const value = filter({ bars, symbol, group, now, step, timeframe: declaration.timeframe, sessionStart, signalAt, price, costBps, gate,
+      openingRange3R: (recordGate) => (openingRange ??= evaluateOpeningRange(bars, ctx.market, recordGate, useRelativeVolume)),
     });
     if (openingRange && value === openingRange) result.screener.scan = openingRange;
     else {
       const setup = screenerMatch(value, costBps);
       result.screener.scan = setup ? { status: 'match', setup } : { status: 'no-setup', reason: 'filtered' };
     }
+    if (result.screener.scan.status === 'match' && (outcomes.length !== declaration.gates.length || outcomes.at(-1)?.passed === false)) {
+      throw new Error('A match must pass every declared screener gate');
+    }
+    result.screener.scan.gates = outcomes;
     return { ok: true, result };
   } catch (e) {
     return { ok: false, error: `${e.name || 'Error'}: ${e.message}`, line: errorLine(e, names), logs: [] };

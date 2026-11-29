@@ -1,5 +1,5 @@
 // Keep the filter self-contained so the built-in and the editable template run the same source.
-function scanOpeningRangeRetest({ bars, sessionStart, now, signalAt, price: entry, costBps }) {
+function scanOpeningRangeRetest({ bars, sessionStart, now, signalAt, price: entry, costBps, gate }) {
   const step = 300;
   const openingBars = 3;
   if (signalAt > sessionStart + 2 * 3600 || now - signalAt >= step) return false;
@@ -15,7 +15,7 @@ function scanOpeningRangeRetest({ bars, sessionStart, now, signalAt, price: entr
   const breakoutIndex = session.findIndex((bar, i) => i >= openingBars && (bar.close > upper || bar.close < lower));
   const signal = session.at(-1);
   const breakout = session[breakoutIndex];
-  if (!breakout || signal === breakout || signal.time - breakout.time > 6 * step) return false;
+  if (!gate('breakout', null, !!breakout && signal !== breakout && signal.time - breakout.time <= 6 * step)) return false;
   const direction = breakout.close > upper ? 1 : -1;
   const level = direction === 1 ? upper : lower;
   const closeStrength = (bar) => (direction === 1 ? bar.close - bar.low : bar.high - bar.close) / (bar.high - bar.low);
@@ -28,8 +28,9 @@ function scanOpeningRangeRetest({ bars, sessionStart, now, signalAt, price: entr
   const volumeSample = priorSlots.length >= 2 ? priorSlots : bars.slice(0, bars.indexOf(breakout)).slice(-12);
   const averageVolume = volumeSample.reduce((sum, bar) => sum + bar.volume, 0) / volumeSample.length;
   const relativeVolume = breakout.volume / averageVolume;
-  if (!(averageVolume > 0 && Number.isFinite(relativeVolume) && relativeVolume >= 1.25)) return false;
-  if (!(closeStrength(breakout) >= 0.65 && direction * (breakout.close - breakout.open) >= 0.45 * (breakout.high - breakout.low))) return false;
+  if (!gate('relativeVolume', relativeVolume, averageVolume > 0 && Number.isFinite(relativeVolume) && relativeVolume >= 1.25)) return false;
+  const strength = closeStrength(breakout);
+  if (!gate('closeStrength', strength, strength >= 0.65 && direction * (breakout.close - breakout.open) >= 0.45 * (breakout.high - breakout.low))) return false;
 
   const beforeSignal = bars.slice(-13, -1);
   const typicalRange = beforeSignal.reduce((sum, bar) => sum + bar.high - bar.low, 0) / beforeSignal.length;
@@ -37,25 +38,29 @@ function scanOpeningRangeRetest({ bars, sessionStart, now, signalAt, price: entr
   // Freeze the zone width at the opening range so a later candle cannot redefine the first touch.
   const zone = (upper - lower) * 0.1;
   const retestDistance = (bar) => direction * ((direction === 1 ? bar.low : bar.high) - level);
-  if (session.slice(breakoutIndex + 1, -1).some((bar) => retestDistance(bar) <= zone)) return false;
-  if (retestDistance(signal) > zone || retestDistance(signal) < -2.5 * zone) return false;
+  const firstTouch = !session.slice(breakoutIndex + 1, -1).some((bar) => retestDistance(bar) <= zone);
+  const distance = retestDistance(signal);
+  const inZone = distance <= zone && distance >= -2.5 * zone;
   const rejection = closeStrength(signal);
-  if (!(direction * (signal.close - level) > 0 && direction * (signal.close - signal.open) > 0 && rejection >= 0.65)) return false;
+  if (!gate('retest', firstTouch && inZone ? rejection : null, firstTouch && inZone
+    && direction * (signal.close - level) > 0 && direction * (signal.close - signal.open) > 0 && rejection >= 0.65)) return false;
 
   // VWAP uses only the session's completed candles.
   let turnover = 0, volume = 0;
+  let validVwap = true;
   for (const [i, bar] of session.entries()) {
     turnover += (bar.high + bar.low + bar.close) / 3 * bar.volume;
     volume += bar.volume;
-    if ((i === breakoutIndex || bar === signal) && !(direction * (bar.close - turnover / volume) > 0)) return false;
+    if ((i === breakoutIndex || bar === signal) && !(direction * (bar.close - turnover / volume) > 0)) validVwap = false;
   }
-  if (!(direction * (entry - level) > 0) || Math.abs(entry - signal.close) > 0.35 * typicalRange) return false;
+  const validEntry = direction * (entry - level) > 0 && Math.abs(entry - signal.close) <= 0.35 * typicalRange;
 
   const stopAnchor = direction === 1 ? Math.min(signal.low, level) : Math.max(signal.high, level);
   const stop = stopAnchor - direction * typicalRange * 0.1;
   const risk = direction * (entry - stop);
   const cost = entry * costBps / 10000;
-  if (!(stop > 0 && risk >= Math.max(0.25 * typicalRange, 2 * cost) && risk <= Math.min(1.25 * typicalRange, entry * 0.01))) return false;
+  if (!gate('risk', null, validVwap && validEntry && stop > 0
+    && risk >= Math.max(0.25 * typicalRange, 2 * cost) && risk <= Math.min(1.25 * typicalRange, entry * 0.01))) return false;
 
   // Find the nearest opposing swing confirmed by two candles on each side before the signal.
   const history = bars.slice(-577, -1);
@@ -69,9 +74,9 @@ function scanOpeningRangeRetest({ bars, sessionStart, now, signalAt, price: entr
     if (neighbors.every((price) => direction * (pivot - price) >= 0)
       && neighbors.some((price) => direction * (pivot - price) > 0)) target = pivot;
   }
-  if (!Number.isFinite(target) || direction * (target - signal[pivotPrice]) <= 0) return false;
+  const validTarget = Number.isFinite(target) && direction * (target - signal[pivotPrice]) > 0;
   const netR = (direction * (target - entry) - cost) / (risk + cost);
-  if (netR < 3) return false;
+  if (!gate('ratio', validTarget ? netR : null, validTarget && netR >= 3)) return false;
 
   const score = 35 * Math.min(relativeVolume / 3, 1) + 35 * rejection + 30 * Math.min(netR / 6, 1);
   return { label: 'First opening-range retest', side: direction === 1 ? 'long' : 'short',
@@ -84,5 +89,12 @@ export const OPENING_RANGE_RETEST = {
   label: 'Opening Range Retest 3R',
   code: `// 5m candles, first retest of the 15m opening range, 3R minimum after costs.
 // Opening-range and volume inspiration: https://ssrn.com/abstract=4729284
-screener('Opening Range Retest 3R', { timeframe: '5m' }, ${scanOpeningRangeRetest.toString()});`,
+screener('Opening Range Retest 3R', { timeframe: '5m', gates: [
+  { key: 'breakout', label: 'Breakout', format: 'check' },
+  { key: 'relativeVolume', label: 'Rel. vol.', format: 'multiple' },
+  { key: 'closeStrength', label: 'Breakout close', format: 'percent' },
+  { key: 'retest', label: 'Retest close', format: 'percent' },
+  { key: 'risk', label: 'Entry & risk', format: 'check' },
+  { key: 'ratio', label: 'Net R', format: 'r' },
+] }, ${scanOpeningRangeRetest.toString()});`,
 };

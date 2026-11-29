@@ -242,6 +242,7 @@
       <button data-tab="watchlist" class="on" role="tab" data-i18n="app.side.watchlist">Watchlist</button>
       <button data-tab="markets" role="tab" data-i18n="app.side.markets">Markets</button>
       <button data-tab="alerts" role="tab" data-i18n="app.side.alerts">Alerts <span id="alert-count" class="badge" hidden></span></button>
+      <button id="side-paper-tab" type="button" data-tab="paper" role="tab" aria-selected="false" aria-controls="side-paper" data-i18n="app.side.paper">Paper Trade</button>
     </div>
     <section class="side-panel" data-panel="watchlist">
       <div class="wl-head">
@@ -290,6 +291,7 @@
       </div>
       <div id="al-rows" class="al-rows"></div>
     </section>
+    <section class="side-panel" id="side-paper" data-panel="paper" role="tabpanel" aria-labelledby="side-paper-tab" hidden></section>
   </aside>
 
   <footer class="statusbar">

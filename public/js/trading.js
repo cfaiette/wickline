@@ -67,8 +67,14 @@ export class TradingPanel {
     this.onPick = onPick;
     this.evaluate = evaluate;
     this.el = $('#trading');
+    this.bottomParent = this.el.parentElement;
+    this.bottomAnchor = this.el.nextElementSibling;
     this.content = $('#tr-content');
     this.ticketEl = $('#tr-ticket');
+    this.sidebar = $('#side-paper');
+    this.tabBar = this.el.querySelector('.st-tabs');
+    this.tabBarHome = this.tabBar.parentElement;
+    this.tabBarAnchor = this.tabBar.nextElementSibling;
     this.live = new PaperAccount({}, store.get('paper', null));
     const saved = store.get('paperTicket', {});
     this.ticket = { side: 'buy', type: 'market', qty: 1, price: '', sl: '', tp: '', useSl: false, useTp: false, ...saved };
@@ -81,7 +87,7 @@ export class TradingPanel {
     this.stream = evaluate ? new QuoteStream((full, q) => this.onQuote(full, q.price), { useCredits: true }) : null;
     this.streamed = new Set();
 
-    this.el.querySelector('.st-tabs').addEventListener('click', (e) => {
+    this.tabBar.addEventListener('click', (e) => {
       const b = e.target.closest('[data-tr-tab]');
       if (!b) return;
       this.tab = b.dataset.trTab;
@@ -116,7 +122,30 @@ export class TradingPanel {
     this.syncStream();
   }
 
-  get isOpen() { return !this.el.hidden; }
+  get isDocked() { return this.el.parentElement === this.sidebar; }
+
+  get isOpen() {
+    if (this.el.hidden) return false;
+    if (!this.isDocked) return true;
+    return window.innerWidth > 900 ? !document.body.classList.contains('wl-closed') : document.body.classList.contains('wl-open');
+  }
+
+  setDocked(docked) {
+    if (docked === this.isDocked) return;
+    document.body.classList.remove('trading-open');
+    this.el.classList.toggle('is-sidebar', docked);
+    if (docked) {
+      this.sidebar.append(this.el);
+      this.ticketEl.after(this.tabBar);
+    } else {
+      this.bottomParent.insertBefore(this.el, this.bottomAnchor);
+      this.tabBarHome.insertBefore(this.tabBar, this.tabBarAnchor);
+    }
+    this.el.hidden = !docked;
+    if (docked && !this.ticketEl.elements.qty) this.renderTicket();
+    window.dispatchEvent(new Event('resize'));
+    this.refresh(true);
+  }
 
   open() {
     this.el.hidden = false;
@@ -137,7 +166,7 @@ export class TradingPanel {
 
   setHeight(h, save = true) {
     const height = Math.round(Math.max(220, Math.min(window.innerHeight * 0.8, h)));
-    this.el.style.height = `${height}px`;
+    this.el.style.setProperty('--trading-height', `${height}px`);
     if (save) store.set('tradingHeight', height);
   }
 
@@ -406,7 +435,7 @@ export class TradingPanel {
         <td class="act"><button class="tb-btn" data-tr="close" data-sym="${esc(sym)}">${esc(t('trade.closePos'))}</button></td>
       </tr>`;
     }).join('');
-    if (!rows) return `<div class="st-empty"><b>${esc(t('trade.empty.positions'))}</b><span>${t('trade.empty.positionsHelp')}</span></div>`;
+    if (!rows) return `<div class="st-empty"><b>${esc(t('trade.empty.positions'))}</b>${this.isDocked ? '' : `<span>${t('trade.empty.positionsHelp')}</span>`}</div>`;
     return `<table class="tr-table"><thead><tr><th>${esc(t('common.symbol'))}</th><th>${esc(t('trade.col.side'))}</th><th class="num">${esc(t('trade.col.qty'))}</th><th class="num">${esc(t('trade.col.avg'))}</th><th class="num">${esc(t('common.last'))}</th>
       <th class="num">${esc(t('trade.col.pnl'))}</th><th class="num">%</th><th class="num">${esc(t('trade.sl'))}</th><th class="num">${esc(t('trade.tp'))}</th><th class="act">
       <button class="tb-btn" data-tr="close-all">${esc(t('trade.closeAll'))}</button></th></tr></thead><tbody>${rows}</tbody></table>`;
@@ -569,19 +598,21 @@ export class TradingPanel {
     return true;
   }
 
+  selectTicketSide(side) {
+    if (side === this.ticket.side) return;
+    this.ticket.side = side;
+    this.saveTicket();
+    this.ticketEl.querySelectorAll('[data-side]').forEach((b) => {
+      b.classList.toggle('on', b.dataset.side === side);
+      b.setAttribute('aria-pressed', String(b.dataset.side === side));
+    });
+    this.ticketPrefill(true); // stops flip sides with the trade
+    this.updateTicket();
+  }
+
   onTicketClick(e) {
     const side = e.target.closest('[data-side]')?.dataset.side;
-    if (side && side !== this.ticket.side) {
-      this.ticket.side = side;
-      this.saveTicket();
-      this.ticketEl.querySelectorAll('[data-side]').forEach((b) => {
-        b.classList.toggle('on', b.dataset.side === side);
-        b.setAttribute('aria-pressed', String(b.dataset.side === side));
-      });
-      this.ticketPrefill(true); // stops flip sides with the trade
-      this.updateTicket();
-      return;
-    }
+    if (side) { this.selectTicketSide(side); return; }
     const size = Number(e.target.closest('[data-size]')?.dataset.size);
     if (size) {
       const view = this.view;
