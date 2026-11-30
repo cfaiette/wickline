@@ -8,6 +8,7 @@ import { $, esc, store, formatVolume, fixed } from './util.js';
 import { t, locale } from './i18n.js';
 import { groupName as sectorName, MARKETS as HEATMAP_MARKETS, tileCode } from './heatmap.js';
 import { TradeFinder } from './trade-finder.js';
+import { OptionFinder } from './option-finder.js';
 
 /** Markets: the heatmap's stock markets ('us' is every US-listed stock; the others, a market's largest companies). */
 export const MARKETS = HEATMAP_MARKETS.filter(([k]) => k !== 'crypto');
@@ -95,13 +96,16 @@ export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, sector =
 }
 
 export class Screener {
-  constructor({ onPick, getActiveSymbol, onNewStrategy }) {
+  constructor({ onPick, getActiveSymbol, onNewStrategy, getChartSymbol, getWatchlist }) {
     this.onPick = onPick;
     this.getActiveSymbol = getActiveSymbol;
     this.el = $('#screener');
     this.body = $('#sc-body');
     this.finder = new TradeFinder($('#sc-trades'), onPick, onNewStrategy);
-    this.mode = store.get('screenerMode', 'stocks') === 'trades' ? 'trades' : 'stocks';
+    this.options = new OptionFinder($('#sc-options'), { onPick, getChartSymbol, getWatchlist,
+      getTradeSetups: () => this.finder.getOptionSetups() });
+    const savedMode = store.get('screenerMode', 'stocks');
+    this.mode = ['trades', 'options'].includes(savedMode) ? savedMode : 'stocks';
     this.data = null;
     this.timer = null;
     this.selected = -1;
@@ -130,9 +134,11 @@ export class Screener {
   setMode(mode) {
     this.mode = mode;
     const trades = mode === 'trades';
-    this.body.hidden = trades;
+    const options = mode === 'options';
+    this.body.hidden = mode !== 'stocks';
     this.finder.el.hidden = !trades;
-    this.el.setAttribute('aria-label', trades ? 'Trade Finder' : t('app.sc.aria'));
+    this.options.el.hidden = !options;
+    this.el.setAttribute('aria-label', trades ? 'Trade Finder' : options ? 'Option Finder' : t('app.sc.aria'));
     this.el.querySelectorAll('[data-sc-view]').forEach((button) => {
       const active = button.dataset.scView === mode;
       button.classList.toggle('on', active);
@@ -144,16 +150,23 @@ export class Screener {
     this.renderSub();
     if (!this.isOpen) return;
     if (trades) this.finder.open();
-    else { this.finder.close(); this.openStocks(); }
+    else this.finder.close();
+    if (options) this.options.open();
+    else this.options.close();
+    if (mode === 'stocks') this.openStocks();
   }
 
-  setReplayTime(at, offset, symbol) { this.finder.setReplayTime(at, offset, symbol); }
+  setReplayTime(at, offset, symbol) {
+    this.finder.setReplayTime(at, offset, symbol);
+    this.options.setReplay(at != null);
+  }
 
   /** The title bar's note: which market, and how to use the table. */
   renderSub() {
     const sub = this.el.querySelector('.sc-sub');
     const m = this.state.market;
     if (sub) sub.textContent = this.mode === 'trades' ? 'Intraday setups from closed candles'
+      : this.mode === 'options' ? 'Defined-risk debit spreads'
       : m === 'us' ? t('app.sc.sub') : `${marketName(m)} · ${t('sc.subHint')}`;
   }
 
@@ -196,6 +209,7 @@ export class Screener {
     this.el.hidden = true;
     document.body.classList.remove('screener-open');
     this.finder.close();
+    this.options.close();
     this.stockRequest?.abort();
     clearTimeout(this.timer);
     clearTimeout(this.pickTimer);

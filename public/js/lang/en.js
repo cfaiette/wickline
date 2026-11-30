@@ -398,6 +398,7 @@ export default {
   'draw.width': 'Line thickness (px)',
   'chart.maxTitle': 'Maximize / restore (Alt+Enter)',
   'chart.toLatest': 'Go to the latest candle',
+  'chart.fitCandles': 'Fit candles to chart',
   'chart.maxAria': 'Maximize or restore',
   'chart.popout': 'Open in a new window',
   'chart.scrollLatest': 'Scroll to latest bar',

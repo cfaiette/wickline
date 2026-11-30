@@ -247,6 +247,12 @@ body[data-resizing] .cell { pointer-events: none; }
   box-shadow: var(--shadow); opacity: 0.85; cursor: pointer;
 }
 .to-latest:hover { opacity: 1; background: var(--accent-soft); color: var(--accent-text); }
+.fit-chart {
+  position: absolute; right: 5px; bottom: 2px; z-index: 5; display: grid; place-items: center;
+  width: 26px; height: 22px; padding: 0; border: 1px solid var(--border); border-radius: 4px;
+  color: var(--muted); background: var(--bg);
+}
+.fit-chart:hover:not(:disabled), .fit-chart:focus-visible { color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent); }
 .cell-tools {
   position: absolute; top: 6px; right: 74px; z-index: 5;
   display: flex; gap: 2px; padding: 2px;
@@ -912,6 +918,11 @@ body.popout .hide-popout { display: none; }
 .sc-updated { font-size: 11.5px; }
 .tf-scan-controls { padding-top: 6px; }
 .tf-scan-controls label { display: inline-flex; align-items: center; gap: 5px; }
+#sc-options input { width: 64px; }
+.of-table th:nth-child(2), .of-table td:nth-child(2) { text-align: left; }
+.of-table details > div { margin-top: 4px; color: var(--muted); }
+.of-table summary, .of-skipped summary { cursor: pointer; }
+.of-skipped { padding: 10px 14px; color: var(--muted); }
 .tf-scan-controls [data-scan="strategy"] { max-width: min(240px, 42vw); }
 .tf-scan-controls .tb-btn, .tf-scan-table .tb-btn { height: 26px; font-size: 12px; }
 .tf-scan-controls .tf-scan-toggle { gap: 7px; min-width: 91px; white-space: nowrap; }

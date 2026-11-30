@@ -396,6 +396,7 @@ export default {
   'draw.width': '線の太さ（px）',
   'chart.maxTitle': '最大化 / 元に戻す（Alt+Enter）',
   'chart.toLatest': '最新のローソク足へ',
+  'chart.fitCandles': 'ローソク足をチャートに合わせる',
   'chart.maxAria': '最大化または元に戻す',
   'chart.popout': '新しいウィンドウで開く',
   'chart.replay.pickHint': 'リプレイを開始する足をクリックしてください',

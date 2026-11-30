@@ -7,6 +7,7 @@ import {
   optionsChain, optionsBody, optionsCacheSize, clearOptionsCache, RISK_FREE,
 } from '../lib/options.mjs';
 import { optionsUnderlying, daysLeft, timeLeft, expiryKind, expiryLabel, expiryMenu, expiryButton, fmtPrice, fmtCount, fmtIv, oiWindow } from '../public/js/options.js';
+import { findDebitSpreads, optionExpiries } from '../public/js/option-finder.js';
 
 let failed = 0;
 const test = async (name, fn) => {
@@ -23,6 +24,32 @@ const NOW = Date.UTC(2026, 10, 20, 15, 0) / 1000; // Fri 20 Nov 2026, 10:00 in N
 const EXP1 = Date.UTC(2026, 10, 27) / 1000; // Yahoo's id for Fri 27 Nov: the date at 00:00 UTC
 const EXP2 = Date.UTC(2026, 11, 18) / 1000;
 const SPOT = 100;
+
+await test('Option Finder builds bullish and bearish spreads from executable-side quotes', () => {
+  const quote = (symbol, bid, ask) => ({ symbol, bid, ask, standard: true });
+  const chain = { source: 'yahoo', symbol: 'YAHOO:XYZ', multiplier: 100, updated: NOW * 1000,
+    expiry: EXP2, expiresAt: yahooExpiresAt(EXP2), underlying: { price: 100, currency: 'USD', marketState: 'REGULAR', earningsAt: NOW + DAY },
+    rows: [{ strike: 95, put: quote('P95', 1.1, 1.2) }, { strike: 100, call: quote('C100', 2.9, 3), put: quote('P100', 2.7, 2.8) },
+      { strike: 105, call: quote('C105', 1, 1.1) }] };
+  const options = { fee: 0.65, maxSpread: 25, now: NOW * 1000 };
+  const [bull] = findDebitSpreads(chain, { ...options, direction: 1, target: 104 }).rows;
+  assert.equal(bull.entry, 201.3);
+  near(bull.breakeven, 102.026);
+  near(bull.targetPnl, 197.4);
+  near(bull.stressedPnl, 187.4);
+  assert.match(bull.events[0], /Earnings/);
+  const [bear] = findDebitSpreads(chain, { ...options, direction: -1, target: 97 }).rows;
+  assert.equal(bear.long.symbol, 'P100');
+  assert.equal(bear.short.symbol, 'P95');
+  near(bear.breakeven, 98.274);
+  assert.equal(findDebitSpreads(chain, { ...options, direction: 1, target: 101 }).rows.length, 0);
+  assert.equal(findDebitSpreads(chain, { ...options, direction: 1, target: 104, invalidation: 101 }).rows.length, 0);
+  assert.equal(findDebitSpreads({ ...chain, updated: chain.updated - 125000 }, { ...options, direction: 1, target: 104 }).rows.length, 0);
+  chain.rows[2].call.standard = false;
+  assert.equal(findDebitSpreads(chain, { ...options, direction: 1, target: 104 }).rows.length, 0);
+  assert.deepEqual(optionExpiries([{ t: EXP1, at: yahooExpiresAt(EXP1) }, { t: EXP2, at: yahooExpiresAt(EXP2) }], NOW, 14, 45)
+    .map(({ t }) => t), [EXP2]);
+});
 
 // A Yahoo contract priced by Black-Scholes at 25% (so tests can check the IV it implies).
 function yContract(type, K, exp, { quoted = true, iv = 0.25, volume = 10, oi = 100 } = {}) {
@@ -154,7 +181,8 @@ await test('normalizeYahoo: one row per strike, sorted, calls and puts side by s
   const c = normalizeYahoo(yahooFixture(EXP1), { symbol: 'YAHOO:XYZ', now: NOW * 1000 });
   assert.equal(c.source, 'yahoo');
   assert.equal(c.delayed, true);
-  assert.deepEqual(c.underlying, { symbol: 'XYZ', name: 'XYZ Corp', price: 100, currency: 'USD', change: 1.5, marketState: 'REGULAR' });
+  assert.deepEqual(c.underlying, { symbol: 'XYZ', name: 'XYZ Corp', price: 100, currency: 'USD', change: 1.5, marketState: 'REGULAR',
+    earningsAt: null, exDividendAt: null });
   assert.deepEqual(c.expiries.map((e) => e.t), [EXP1, EXP2]);
   assert.equal(c.expiry, EXP1);
   assert.equal(c.expiresAt, EXP1 + 21 * 3600);

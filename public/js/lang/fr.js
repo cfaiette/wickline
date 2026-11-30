@@ -396,6 +396,7 @@ export default {
   'draw.width': 'Épaisseur du trait (px)',
   'chart.maxTitle': 'Agrandir / restaurer (Alt+Enter)',
   'chart.toLatest': 'Aller à la dernière bougie',
+  'chart.fitCandles': 'Ajuster les bougies au graphique',
   'chart.maxAria': 'Agrandir ou restaurer',
   'chart.popout': 'Ouvrir dans une nouvelle fenêtre',
   'chart.replay.pickHint': 'Cliquez sur la bougie où le replay commence',

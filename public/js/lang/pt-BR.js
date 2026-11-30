@@ -396,6 +396,7 @@ export default {
   'draw.width': 'Espessura da linha (px)',
   'chart.maxTitle': 'Maximizar / restaurar (Alt+Enter)',
   'chart.toLatest': 'Ir para o último candle',
+  'chart.fitCandles': 'Ajustar os candles ao gráfico',
   'chart.maxAria': 'Maximizar ou restaurar',
   'chart.popout': 'Abrir em uma nova janela',
   'chart.replay.pickHint': 'Clique no candle onde o replay começa',

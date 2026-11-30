@@ -396,6 +396,7 @@ export default {
   'draw.width': '线条粗细（px）',
   'chart.maxTitle': '最大化 / 还原（Alt+Enter）',
   'chart.toLatest': '跳到最新K线',
+  'chart.fitCandles': '缩放图表以适配K线',
   'chart.maxAria': '最大化或还原',
   'chart.popout': '在新窗口中打开',
   'chart.replay.pickHint': '点击作为回放起点的K线',

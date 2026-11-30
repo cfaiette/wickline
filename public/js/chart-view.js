@@ -323,6 +323,9 @@ export class ChartView {
         <button data-cell="pop" title="${t('chart.popout')}" aria-label="${t('chart.popout')}">${ICON_POP}</button>
       </div>
       <button class="to-latest" hidden title="${t('chart.toLatest')}" aria-label="${t('chart.toLatest')}">${ICON_TO_LATEST}</button>
+      <button type="button" class="fit-chart" title="${t('chart.fitCandles')}" aria-label="${t('chart.fitCandles')}" disabled>
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V3h4m6 0h4v4m0 6v4h-4m-6 0H3v-4M7 9v5m6-8v5M6 10h2v3H6zm6-3h2v3h-2z"/></svg>
+      </button>
       <div class="overlay loading" hidden><div class="spinner"></div></div>
       <div class="overlay error" hidden></div>`;
     host.append(this.el);
@@ -517,6 +520,7 @@ export class ChartView {
 
     const toLatest = this.q('.to-latest');
     toLatest.addEventListener('click', () => { this.chart.timeScale().scrollToRealTime(); toLatest.hidden = true; });
+    this.q('.fit-chart').addEventListener('click', () => this.fitCandles());
     this.chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       this.updateToLatest(range);
       if (!range || this.loadingOlder || !this.feed?.canLoadMore || !this.bars.length) return;
@@ -795,6 +799,7 @@ export class ChartView {
         priceFormat: this.indicatorFormat(def),
       };
       if (def.scale) opts.priceScaleId = def.scale;
+      else if (def.overlay) opts.autoscaleInfoProvider = (original) => this.fitPriceToCandles ? null : original();
       let api;
       if (plot.type === 'histogram') {
         api = c.addSeries(LWC.HistogramSeries, opts, paneIndex);
@@ -1213,6 +1218,7 @@ export class ChartView {
   /** Autoscale that also fits the extended-hours price, so its line can't sit off-screen. */
   autoscaleWithExt = (original) => {
     const res = original();
+    if (this.fitPriceToCandles) return res;
     const p = this.ext?.price;
     if (!res?.priceRange || !Number.isFinite(p)) return res;
     // Only while the latest bar is on screen; scrolled into history it would squash the candles.
@@ -1517,6 +1523,7 @@ export class ChartView {
    * different price) would otherwise open into empty space.
    */
   resetView() {
+    this.fitPriceToCandles = false;
     const n = this.bars.length;
     const series = [this.main];
     for (const entry of this.live.values()) for (const { api } of entry.series) series.push(api);
@@ -1527,8 +1534,28 @@ export class ChartView {
     this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(-5, n - 150), to: n + 10 });
   }
 
+  /** Fit the visible candles without jumping away from the current point in history. */
+  fitCandles() {
+    if (!this.main || !this.bars.length) return;
+    const scale = this.chart.timeScale();
+    const width = scale.width();
+    if (!width) return;
+    const to = scale.getVisibleRange()?.to;
+    const rightmost = typeof to === 'number' ? this.indexAtOrBefore(to) : -1;
+    const bar = rightmost < 0 ? this.lastBar : this.bars[rightmost];
+    const index = scale.timeToIndex(bar.time);
+    if (index == null) return;
+
+    const slots = Math.max(8, Math.round(width / 10));
+    const padding = Math.max(1, Math.min(8, Math.round(slots * 0.06)));
+    this.fitPriceToCandles = true;
+    this.main.priceScale().setAutoScale(true);
+    scale.setVisibleLogicalRange({ from: index - slots + padding + 0.5, to: index + padding + 0.5 });
+  }
+
   /** The "go to the latest candle" button: shown while the newest candle is off the right edge (issue #7). */
   updateToLatest(range = this.chart.timeScale().getVisibleLogicalRange()) {
+    this.q('.fit-chart').disabled = !this.bars.length;
     const btn = this.q('.to-latest');
     const off = !!range && this.bars.length > 0 && !this.replay && range.to < this.bars.length - 1.5;
     if (btn.hidden !== !off) btn.hidden = !off;

@@ -396,6 +396,7 @@ export default {
   'draw.width': 'Grosor de línea (px)',
   'chart.maxTitle': 'Maximizar / restaurar (Alt+Enter)',
   'chart.toLatest': 'Ir a la última vela',
+  'chart.fitCandles': 'Ajustar velas al gráfico',
   'chart.maxAria': 'Maximizar o restaurar',
   'chart.popout': 'Abrir en una ventana nueva',
   'chart.replay.pickHint': 'Haz clic en la vela donde empieza la repetición',

@@ -396,6 +396,7 @@ export default {
   'draw.width': 'Linienstärke (px)',
   'chart.maxTitle': 'Maximieren / wiederherstellen (Alt+Enter)',
   'chart.toLatest': 'Zur neuesten Kerze',
+  'chart.fitCandles': 'Kerzen an das Chartfenster anpassen',
   'chart.maxAria': 'Maximieren oder wiederherstellen',
   'chart.popout': 'In neuem Fenster öffnen',
   'chart.replay.pickHint': 'Klicke auf die Kerze, bei der das Replay startet',

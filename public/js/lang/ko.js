@@ -396,6 +396,7 @@ export default {
   'draw.width': '선 두께(px)',
   'chart.maxTitle': '최대화 / 복원 (Alt+Enter)',
   'chart.toLatest': '최신 캔들로 이동',
+  'chart.fitCandles': '캔들을 차트에 맞추기',
   'chart.maxAria': '최대화 또는 복원',
   'chart.popout': '새 창에서 열기',
   'chart.replay.pickHint': '리플레이를 시작할 캔들을 클릭하세요',

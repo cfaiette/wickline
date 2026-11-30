@@ -396,6 +396,7 @@ export default {
   'draw.width': 'Spessore della linea (px)',
   'chart.maxTitle': 'Ingrandisci / ripristina (Alt+Enter)',
   'chart.toLatest': 'Vai all’ultima candela',
+  'chart.fitCandles': 'Adatta le candele al grafico',
   'chart.maxAria': 'Ingrandisci o ripristina',
   'chart.popout': 'Apri in una nuova finestra',
   'chart.replay.pickHint': 'Clicca la candela da cui parte il replay',

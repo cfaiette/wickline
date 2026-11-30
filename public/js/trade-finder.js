@@ -190,6 +190,14 @@ export class TradeFinder {
   }
 
   get isDone() { return this.doneDate === dateKey(); }
+
+  getOptionSetups(now = Date.now() / 1000) {
+    if (this.resultsReplayOffset != null) return [];
+    const ageLimit = (SCREENER_INTERVALS[this.tf] ?? 0) + 45;
+    return [...this.results.values()].filter(({ setup }) => setup?.signalAt <= now && now - setup.signalAt <= ageLimit
+      && [1, -1].includes(setup.direction) && Number.isFinite(setup.target) && Number.isFinite(setup.stop))
+      .sort((a, b) => compareTradeRows(a, b, this.gates));
+  }
   get scanningEnabled() { return this.scanEnabled && (this.replayAt != null || !this.isDone); }
   save() { store.set('tradeFinder', { group: this.group, strategyId: this.strategyId, cost: this.cost, doneDate: this.doneDate, scanEnabled: this.scanEnabled }); }
 

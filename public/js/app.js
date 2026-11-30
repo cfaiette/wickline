@@ -1102,6 +1102,8 @@ const screener = new Screener({
     editor.open();
   },
   getActiveSymbol: () => activeView?.state.symbol.replace(/^YAHOO:/, ''),
+  getChartSymbol: () => activeView?.state.symbol,
+  getWatchlist: () => symbolsOf(watchSymbols),
 });
 $('#sc-btn').addEventListener('click', () => screener.toggle());
 
