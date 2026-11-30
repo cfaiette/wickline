@@ -45,14 +45,16 @@ export function paperLines(acct, symbol) {
   if (p) {
     const long = p.qty > 0;
     const at = (price) => (price - p.avg) * p.qty;
-    lines.push({ id: `pos:${symbol}`, price: p.avg, color: long ? COLORS.long : COLORS.short, style: 'solid', drag: false,
+    lines.push({ id: `pos:${symbol}`, price: p.avg, color: long ? COLORS.long : COLORS.short, style: 'solid', drag: false, action: t('trade.closePos'),
       title: t(long ? 'trade.line.long' : 'trade.line.short', { qty: fmtQty(p.qty), pnl: money(acct.unrealized(symbol), true) }) });
-    if (p.sl != null) lines.push({ id: `sl:${symbol}`, price: p.sl, color: COLORS.sl, style: 'dashed', drag: true, title: t('trade.line.sl', { pnl: money(at(p.sl), true) }) });
-    if (p.tp != null) lines.push({ id: `tp:${symbol}`, price: p.tp, color: COLORS.tp, style: 'dashed', drag: true, title: t('trade.line.tp', { pnl: money(at(p.tp), true) }) });
+    if (p.sl != null) lines.push({ id: `sl:${symbol}`, price: p.sl, color: COLORS.sl, style: 'dashed', drag: true, action: t('common.remove'),
+      title: t('trade.line.sl', { pnl: money(at(p.sl), true) }) });
+    if (p.tp != null) lines.push({ id: `tp:${symbol}`, price: p.tp, color: COLORS.tp, style: 'dashed', drag: true, action: t('common.remove'),
+      title: t('trade.line.tp', { pnl: money(at(p.tp), true) }) });
   }
   for (const o of acct.orders) {
     if (o.symbol !== symbol) continue;
-    lines.push({ id: `ord:${o.id}`, price: o.price, color: COLORS.order, style: 'dashed', drag: true,
+    lines.push({ id: `ord:${o.id}`, price: o.price, color: COLORS.order, style: 'dashed', drag: true, action: t('trade.cancelOrder'),
       title: t(sideType('trade.line.', o.side, o.type), { qty: fmtQty(o.qty) }) });
   }
   return lines;
@@ -327,6 +329,37 @@ export class TradingPanel {
     else this.changed(acct);
   }
 
+  closePosition(view, symbol) {
+    const acct = this.accountFor(view);
+    const price = view?.state.symbol === symbol ? this.priceOf(view) : undefined;
+    const result = acct.closePosition(symbol, { price, time: this.timeOf(view) });
+    if (!result.ok) this.toast(result.error);
+    else this.handleFills(acct, result.fills);
+  }
+
+  cancelOrder(view, id) {
+    const acct = this.accountFor(view);
+    if (acct.cancelOrder(id)) this.changed(acct);
+  }
+
+  clearBracket(acct, symbol, kind) {
+    const result = acct.setBracket(symbol, { [kind]: null });
+    if (result.ok) this.changed(acct);
+    else this.toast(result.error);
+  }
+
+  onLineAction(view, id) {
+    const acct = this.accountFor(view);
+    if (view.replayPick || (!this.evaluate && acct === this.live)) return;
+    const symbol = view.state.symbol;
+    if (id === `pos:${symbol}`) this.closePosition(view, symbol);
+    else if (id === `sl:${symbol}` || id === `tp:${symbol}`) this.clearBracket(acct, symbol, id.slice(0, 2));
+    else if (id.startsWith('ord:')) {
+      const orderId = id.slice(4);
+      if (acct.orders.some((order) => order.id === orderId && order.symbol === symbol)) this.cancelOrder(view, orderId);
+    }
+  }
+
   handleFills(acct, fills, quiet = false) {
     for (const f of fills) {
       // paper.js rejects a triggered order for one reason only: not enough buying power.
@@ -382,7 +415,11 @@ export class TradingPanel {
       const acct = this.accountFor(v);
       const sym = v.state.symbol;
       const lines = paperLines(acct, sym);
-      if (!this.evaluate && acct === this.live) for (const l of lines) l.drag = false;
+      const readOnly = !this.evaluate && acct === this.live;
+      for (const line of lines) {
+        if (readOnly) line.drag = false;
+        if (readOnly || v.replayPick) line.action = null;
+      }
       v.setPaperLines(lines);
       v.setPaperFills(acct.fills.filter((f) => f.symbol === sym).slice(-300));
       v.setQuickTrade((this.isOpen && v === active) || !!v.replay, this.qtyFor(v));
@@ -528,14 +565,13 @@ export class TradingPanel {
     const acct = this.account;
     const sym = b.dataset.sym;
     const act = b.dataset.tr;
-    const at = (s) => ({ price: view?.state.symbol === s ? this.priceOf(view) : undefined, time: this.timeOf(view) });
     if (act === 'open') { this.onPick(sym); return; }
     if (view?.replayPick && acct !== this.live) { this.toast(t('trade.toast.pickStart')); return; }
-    if (act === 'close') { const r = acct.closePosition(sym, at(sym)); if (!r.ok) this.toast(r.error); else this.handleFills(acct, r.fills); return; }
+    if (act === 'close') { this.closePosition(view, sym); return; }
     if (act === 'close-all') { this.handleFills(acct, acct.closeAll({ time: this.timeOf(view) })); return; }
-    if (act === 'cancel') { acct.cancelOrder(b.dataset.id); this.changed(acct); return; }
+    if (act === 'cancel') { this.cancelOrder(view, b.dataset.id); return; }
     if (act === 'cancel-all') { acct.cancelAll(); this.changed(acct); return; }
-    if (act === 'clear-sl' || act === 'clear-tp') { acct.setBracket(sym, { [act.slice(6)]: null }); this.changed(acct); return; }
+    if (act === 'clear-sl' || act === 'clear-tp') { this.clearBracket(acct, sym, act.slice(6)); return; }
     if (act === 'add-sl' || act === 'add-tp') {
       const p = acct.positions[sym];
       const last = acct.last[sym] ?? p.avg;

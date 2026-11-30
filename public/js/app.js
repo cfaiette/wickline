@@ -197,6 +197,7 @@ function createView(state) {
       }
     },
     onPaperDrag: (x, id, price) => trading.onDrag(x, id, price),
+    onPaperAction: (x, id) => trading.onLineAction(x, id),
     onQuickTrade: (x, side, qty) => { setActive(x); trading.quickTrade(x, side, qty); },
     onQuickQty: (x, qty) => trading.setQty(qty, x.state.symbol),
     onCrosshair: syncCrosshair,

@@ -1,6 +1,7 @@
 // Tests for paper trading (public/js/paper.js): fills, netting, stops, P&L and buying power.
 import assert from 'node:assert/strict';
 import { PaperAccount, PAPER_DEFAULTS } from '../public/js/paper.js';
+import { paperLines, TradingPanel } from '../public/js/trading.js';
 
 let failed = 0;
 const test = (name, fn) => {
@@ -8,6 +9,31 @@ const test = (name, fn) => {
 };
 const S = 'BINANCE:BTCUSDT';
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≠ ${b}`);
+
+test('chart actions remove either bracket independently from the replay position', () => {
+  const live = new PaperAccount();
+  const replayAccount = new PaperAccount();
+  for (const account of [live, replayAccount]) {
+    assert.ok(account.placeOrder({ symbol: S, side: 'buy', type: 'market', qty: 1, sl: 95, tp: 110 }, { price: 100, time: 1 }).ok);
+  }
+  const view = { state: { symbol: S }, replay: {}, replayAccount };
+  const changed = [];
+  const panel = Object.assign(Object.create(TradingPanel.prototype), { live, evaluate: true,
+    changed: (acct) => changed.push(acct), toast: (error) => assert.fail(error) });
+  for (const kind of ['sl', 'tp']) {
+    assert.ok(paperLines(replayAccount, S).some((line) => line.id === `${kind}:${S}` && line.action));
+    panel.onLineAction(view, `${kind}:${S}`);
+    const position = replayAccount.positions[S];
+    assert.equal(position[kind], null);
+    assert.equal(position[kind === 'sl' ? 'tp' : 'sl'], kind === 'sl' ? 110 : 95);
+    assert.equal(position.qty, 1);
+    assert.ok(!paperLines(replayAccount, S).some((line) => line.id === `${kind}:${S}`));
+    assert.ok(replayAccount.setBracket(S, { sl: 95, tp: 110 }).ok);
+  }
+  assert.deepEqual(changed, [replayAccount, replayAccount]);
+  assert.equal(live.positions[S].sl, 95);
+  assert.equal(live.positions[S].tp, 110);
+});
 
 test('market orders: open, add, average price, close with P&L', () => {
   const a = new PaperAccount();

@@ -264,6 +264,7 @@ export class ChartView {
     this.el.className = 'cell';
     this.el.innerHTML = `
       <div class="chart-host"></div>
+      <div class="paper-line-actions"></div>
       <div class="legend">
         <div class="lg-title"><span class="lg-name"></span><span class="lg-meta"></span>
           <div class="qt" hidden>
@@ -361,6 +362,9 @@ export class ChartView {
     this.replay = null;          // { all, idx, clock, playing, speed, timer } while replaying
     this.replayPick = false;     // choosing the replay's first candle
     this.paperLines = new Map(); // id -> { spec, line } (paper-trading positions, stops, orders)
+    this.paperActions = this.q('.paper-line-actions');
+    this.paperActionFrame = null;
+    this.paperActionLayout = { updateAllViews: () => this.schedulePaperActions() };
     this.paperFills = [];
     this.paperMarkers = null;
     this.drag = null;
@@ -725,6 +729,7 @@ export class ChartView {
     }
     this.main.attachPrimitive(this.drawings);
     this.main.attachPrimitive(this.countdown);
+    this.main.attachPrimitive(this.paperActionLayout);
     c.panes()[0]?.setPreserveEmptyPane(true);
     this.applyScaleMode();
     this.applyAlertLines();
@@ -1225,6 +1230,20 @@ export class ChartView {
     const scale = canvas.width / this.chartEl.clientWidth;
     ctx.save();
     ctx.scale(scale, scale);
+    // The chart's canvas omits the HTML trade labels. Keep their text in the exported image.
+    if (this.paperActions.childElementCount) {
+      this.positionPaperActions();
+      ctx.font = '11px -apple-system, "Segoe UI", Roboto, sans-serif';
+      for (const { label, title, spec } of this.paperLines.values()) {
+        if (!label || label.hidden) continue;
+        const width = title.offsetWidth, top = label.offsetTop;
+        const left = label.offsetLeft + label.offsetWidth - width;
+        ctx.fillStyle = spec.color;
+        ctx.fillRect(left, top, width, label.offsetHeight);
+        ctx.fillStyle = '#fff';
+        if (width > 10) ctx.fillText(spec.title, left + 5, top + 14, width - 10);
+      }
+    }
     ctx.font = '600 14px -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = THEMES[currentTheme].strong;
     ctx.fillText(`${this.ticker} · ${this.tf.label} · ${this.meta.exchange || ''}`, 12, 22);
@@ -1249,6 +1268,7 @@ export class ChartView {
     for (const e of this.live.values()) clearTimeout(e.timer);
     clearTimeout(this.flushTimer);
     if (this.crosshairFrame != null) cancelAnimationFrame(this.crosshairFrame);
+    if (this.paperActionFrame != null) cancelAnimationFrame(this.paperActionFrame);
     this.resizeObserver.disconnect();
     if (settings.view === this) closeSettings();
     // A live chart usually has a redraw queued for the next frame, and disposing it under that
@@ -1885,14 +1905,15 @@ export class ChartView {
 
   // --- paper trading: lines, markers and the quick-trade buttons -------------------
   /**
-   * lines: [{ id, price, color, title, style: 'solid'|'dashed', drag }] — the position, its stop loss
-   * and take profit, and working orders. Draggable lines report the new price via onPaperDrag.
+   * Each line can be draggable and have a dismiss action. Labels with an action
+   * use HTML controls over the chart, with the price still drawn on the axis.
    */
   setPaperLines(lines) {
     const next = new Map(lines.map((l) => [l.id, l]));
     for (const [id, x] of this.paperLines) {
       if (next.has(id)) continue;
       if (x.line && this.main) { try { this.main.removePriceLine(x.line); } catch { /* gone */ } }
+      x.label?.remove();
       this.paperLines.delete(id);
     }
     for (const spec of lines) {
@@ -1906,13 +1927,67 @@ export class ChartView {
     if (!this.main) return;
     for (const [id, x] of this.paperLines) {
       if (this.drag?.id === id) continue; // being dragged
-      const { price, color, title, style } = x.spec;
+      const { price, color, title, style, action } = x.spec;
       const opts = {
-        price, color, title, lineWidth: style === 'solid' ? 2 : 1, axisLabelVisible: true,
+        price, color, title: action ? '' : title, lineWidth: style === 'solid' ? 2 : 1, axisLabelVisible: true,
         lineStyle: style === 'solid' ? LWC.LineStyle.Solid : LWC.LineStyle.Dashed,
       };
       if (x.line) x.line.applyOptions(opts);
       else x.line = this.main.createPriceLine(opts);
+      if (action) {
+        if (!x.label) {
+          x.label = document.createElement('div');
+          x.label.className = 'paper-line-label';
+          x.label.hidden = true;
+          x.title = document.createElement('span');
+          x.button = document.createElement('button');
+          x.button.type = 'button';
+          x.button.textContent = '×';
+          x.button.addEventListener('click', () => this.hooks.onPaperAction?.(this, id));
+          x.label.append(x.title, x.button);
+          this.paperActions.append(x.label);
+        }
+        x.label.style.backgroundColor = color;
+        x.title.textContent = title;
+        x.button.title = `${action} · ${title}`;
+        x.button.setAttribute('aria-label', x.button.title);
+      } else if (x.label) {
+        x.label.remove();
+        x.label = x.title = x.button = null;
+      }
+    }
+    this.schedulePaperActions();
+  }
+
+  schedulePaperActions() {
+    if (this.destroyed || this.paperActionFrame != null || !this.paperActions.childElementCount) return;
+    this.paperActionFrame = requestAnimationFrame(() => {
+      this.paperActionFrame = null;
+      this.positionPaperActions();
+    });
+  }
+
+  positionPaperActions() {
+    if (!this.main) return;
+    const { height, width } = this.chart.paneSize(0);
+    const right = this.chart.priceScale('right', 0).width();
+    const visible = [];
+    for (const [id, { spec, label }] of this.paperLines) {
+      if (!label) continue;
+      const y = this.main.priceToCoordinate(this.drag?.id === id ? this.drag.price : spec.price);
+      label.hidden = !width || y == null || y < 0 || y >= height;
+      if (!label.hidden) visible.push({ label, y });
+    }
+    visible.sort((a, b) => a.y - b.y);
+    // Leave a distinct hit target when several orders share a price or the axis is zoomed out.
+    const gap = 22;
+    let top = -gap;
+    const last = Math.max(0, height - gap);
+    for (const [i, { label, y }] of visible.entries()) {
+      const limit = Math.max(0, last - (visible.length - i - 1) * gap);
+      top = Math.min(last, Math.max(top + gap, Math.min(limit, y - gap / 2)));
+      label.style.top = `${Math.round(top)}px`;
+      label.style.right = `${right}px`;
     }
   }
 

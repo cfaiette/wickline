@@ -223,6 +223,17 @@ body[data-resizing="x"] { cursor: col-resize; }
 body[data-resizing="y"] { cursor: row-resize; }
 body[data-resizing] .cell { pointer-events: none; }
 .cell .chart-host { position: absolute; inset: 0; }
+.paper-line-actions { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.paper-line-label {
+  position: absolute; display: flex; align-items: center; max-width: 70%; height: 20px;
+  color: #fff; border-radius: 3px 0 0 3px; font-size: 11px; line-height: 1; white-space: nowrap;
+}
+.paper-line-label span { min-width: 0; padding: 0 5px; overflow: hidden; text-overflow: ellipsis; }
+.paper-line-label button {
+  flex: none; width: 22px; height: 100%; padding: 0; pointer-events: auto;
+  font-size: 16px; line-height: 1; background: rgba(0, 0, 0, 0.18);
+}
+.paper-line-label button:hover, .paper-line-label button:focus-visible { background: rgba(0, 0, 0, 0.4); }
 .cell.active::after {
   content: ""; position: absolute; inset: 0; z-index: 4; pointer-events: none;
   border: 1px solid var(--accent);
