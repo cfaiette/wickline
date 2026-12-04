@@ -8,18 +8,19 @@
 import { apiUrl, dataMode } from './env.js';
 import { $, esc, numberFormat, store, fixed } from './util.js';
 import { t, locale } from './i18n.js';
+import { INDEX_OPTION_ROOTS, indexOptionUnderlying } from './index-options.js';
 
 const CONTRACT = /^YAHOO:([A-Z][A-Z0-9.]{0,6}?)(\d{6})([CP])(\d{8})$/;
 // Option roots that aren't the underlying's ticker: index options (weeklies too) and share classes.
 const ROOTS = {
-  SPX: '^SPX', SPXW: '^SPX', NDX: '^NDX', NDXP: '^NDX', VIX: '^VIX', VIXW: '^VIX', RUT: '^RUT', RUTW: '^RUT',
-  XSP: '^XSP', BRKB: 'BRK-B', BFB: 'BF-B',
+  ...Object.fromEntries(Object.entries(INDEX_OPTION_ROOTS).flatMap(([ticker, roots]) => Object.keys(roots).map((root) => [root, ticker]))),
+  VIX: '^VIX', VIXW: '^VIX', BRKB: 'BRK-B', BFB: 'BF-B',
 };
 
 /** The symbol whose options to show: an option contract's chart → its underlying ("YAHOO:SPY261204C00690000" → "YAHOO:SPY", "YAHOO:SPXW…" → "YAHOO:^SPX"). */
 export function optionsUnderlying(full) {
   const m = CONTRACT.exec(full || '');
-  return m ? `YAHOO:${ROOTS[m[1]] || m[1]}` : full || '';
+  return m ? `YAHOO:${ROOTS[m[1]] || m[1]}` : indexOptionUnderlying(full || '');
 }
 
 /** Whole days until an expiry (at: unix seconds), 0 on its last day. */

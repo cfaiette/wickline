@@ -8,6 +8,7 @@ import {
 } from '../lib/options.mjs';
 import { optionsUnderlying, daysLeft, timeLeft, expiryKind, expiryLabel, expiryMenu, expiryButton, fmtPrice, fmtCount, fmtIv, oiWindow } from '../public/js/options.js';
 import { findDebitSpreads, optionExpiries } from '../public/js/option-finder.js';
+import { optionUniverse, parseOptionUniverse } from '../lib/option-universe.mjs';
 
 let failed = 0;
 const test = async (name, fn) => {
@@ -49,6 +50,82 @@ await test('Option Finder builds bullish and bearish spreads from executable-sid
   assert.equal(findDebitSpreads(chain, { ...options, direction: 1, target: 104 }).rows.length, 0);
   assert.deepEqual(optionExpiries([{ t: EXP1, at: yahooExpiresAt(EXP1) }, { t: EXP2, at: yahooExpiresAt(EXP2) }], NOW, 14, 45)
     .map(({ t }) => t), [EXP2]);
+});
+
+await test('Option Finder admits wider two-sided quotes by default and explains strict or missing quotes', () => {
+  const chain = { source: 'yahoo', symbol: 'YAHOO:XYZ', multiplier: 100, updated: NOW * 1000,
+    expiry: EXP2, expiresAt: yahooExpiresAt(EXP2), underlying: { price: 100, currency: 'USD', marketState: 'REGULAR' },
+    rows: [{ strike: 100, call: { symbol: 'C100', bid: 2, ask: 2.9, standard: true } },
+      { strike: 105, call: { symbol: 'C105', bid: 1, ask: 1.1, standard: true } }] };
+  const options = { direction: 1, movePct: 3, fee: 0.65, now: NOW * 1000 };
+  const [spread] = findDebitSpreads(chain, options).rows;
+  near(spread.entry, 191.3);
+  near(spread.long.spreadPct, 36.734694);
+  assert.match(findDebitSpreads(chain, { ...options, maxSpread: 25 }).reason, /25% bid–ask limit/);
+  chain.rows[1].call.bid = null;
+  assert.match(findDebitSpreads(chain, options).reason, /usable bids and asks/);
+});
+
+await test('Option Finder keeps three preferred expiries and tries shorter dates as fallbacks', () => {
+  const days = [7, 14, 18, 21, 28, 31, 35, 39, 42, 46];
+  const expiries = days.map((day) => ({ t: day, at: NOW + day * DAY }));
+  assert.deepEqual(optionExpiries(expiries, NOW, 14, 45).map(({ t }) => t), [28, 31, 35, 14, 18, 21]);
+});
+
+await test('Selective Option Finder requires a cushion at a smaller move on either side', () => {
+  const leg = (symbol, bid, ask, oi = 80, volume = 0) => ({ symbol, bid, ask, oi, volume, standard: true });
+  const chain = { source: 'yahoo', symbol: 'YAHOO:XYZ', multiplier: 100, updated: NOW * 1000,
+    expiry: EXP2, expiresAt: yahooExpiresAt(EXP2), stats: { sigmaMove: 3.5 },
+    underlying: { price: 100, currency: 'USD', marketState: 'REGULAR' },
+    rows: [{ strike: 96, put: leg('P96', 1.1, 1.2) }, { strike: 99, call: leg('C99', 3, 3.1) },
+      { strike: 100, call: leg('C100', 3, 3.1) }, { strike: 101, put: leg('P101', 3, 3.1) },
+      { strike: 104, call: leg('C104', 1.1, 1.2, 0, 10) }] };
+  const config = { quality: 'selective', direction: 1, movePct: 4, fee: 0.65, now: NOW * 1000 };
+  const deeperCall = { strike: 98, call: leg('C98', 4.7, 4.8) };
+  const [bull, runnerUp] = findDebitSpreads({ ...chain, rows: [...chain.rows, deeperCall] }, config).rows;
+  assert.equal(bull.long.symbol, 'C99');
+  assert.equal(runnerUp.long.symbol, 'C98');
+  assert.ok(bull.conservativeRatio > runnerUp.conservativeRatio);
+  assert.equal(bull.conservativeTarget, 102);
+  near(bull.conservativePnl, 87.4);
+  near(bull.stressedMovePct, 1.126);
+  const [bear] = findDebitSpreads(chain, { ...config, direction: -1 }).rows;
+  assert.equal(bear.long.symbol, 'P101');
+  assert.equal(bear.conservativeTarget, 98);
+  near(bear.conservativePnl, 87.4);
+  assert.match(findDebitSpreads({ ...chain, stats: { sigmaMove: 1 } }, config).reason, /smaller move/);
+  assert.match(findDebitSpreads({ ...chain, stats: {} }, config).reason, /No implied move/);
+  assert.match(findDebitSpreads({ ...chain, underlying: { ...chain.underlying, earningsAt: NOW + DAY } }, config).reason, /Earnings/);
+  const wide = { ...chain, rows: [{ strike: 99, call: leg('C99', 2.2, 3.1) }, { strike: 104, call: leg('C104', 1.1, 1.5) }] };
+  assert.match(findDebitSpreads(wide, config).reason, /Fill stress/);
+  assert.equal(findDebitSpreads(wide, { ...config, quality: 'standard' }).rows.length, 1);
+  chain.rows[4].call.volume = 9;
+  assert.equal(findDebitSpreads(chain, config).rows.length, 0);
+});
+
+await test('OCC universe uses the equity underlying, deduplicates it, and maps share classes', () => {
+  const record = (root, underlying, exchanges, type) => [root, underlying, 'Company, Inc.', exchanges, '1000', type].join('\t');
+  const directory = [record('BRKB', 'BRKB', 'C', 'EU'), record('AAPL', 'AAPL', 'CQ', 'EU'),
+    record('AAPL1', 'AAPL', 'C', 'EU'), record('1MSFT', 'MSFT', 'C', 'EF'), record('SPX', 'SPX', 'C', 'IU'),
+    record('XYZ', 'XYZ', '', 'EU'), record('ACME', 'ACME.A', 'P', 'EU')].join('\r\n');
+  assert.deepEqual(parseOptionUniverse(directory), ['AAPL', 'ACME-A', 'BRK-B']);
+});
+
+await test('OCC universe falls back to the prior report and shares its cache', async () => {
+  const now = Date.parse('2026-12-07T15:00:00Z');
+  const requested = [];
+  const report = Array.from({ length: 150 }, (_, i) => `A\tSTOCK${i}\tStock ${i}\tC\t1000\tEU`).join('\n');
+  const fetchImpl = async (url) => {
+    const date = new URL(url).searchParams.get('reportDate');
+    requested.push(date);
+    return date === '20261207' ? new Response('', { status: 404 }) : new Response(report);
+  };
+  const [first, second] = await Promise.all([optionUniverse({ now, fetchImpl }), optionUniverse({ now, fetchImpl })]);
+  assert.equal(first, second);
+  assert.equal(first.symbols.length, 150);
+  assert.equal(first.reportDate, '2026-12-04');
+  assert.equal(await optionUniverse({ now: now + 60000, fetchImpl }), first);
+  assert.deepEqual(requested, ['20261207', '20261204']);
 });
 
 // A Yahoo contract priced by Black-Scholes at 25% (so tests can check the IV it implies).
@@ -132,6 +209,7 @@ const session = () => {
 
 await test('optionsQuery: Yahoo symbols, crypto pairs to Deribit, strict checks', () => {
   assert.deepEqual(optionsQuery('YAHOO:SPY'), { full: 'YAHOO:SPY', source: 'yahoo', ticker: 'SPY', expiry: null });
+  assert.deepEqual(optionsQuery('YAHOO:^GSPC'), { full: 'YAHOO:^SPX', source: 'yahoo', ticker: '^SPX', expiry: null });
   assert.equal(optionsQuery('aapl').full, 'YAHOO:AAPL');
   assert.equal(optionsQuery('YAHOO:BRK-B', '1795392000').expiry, 1795392000);
   for (const s of ['BINANCE:BTCUSDT', 'BINANCEF:BTCUSDT', 'COINBASE:BTC-USD', 'YAHOO:BTC-USD', 'BINANCE:BTCFDUSD', 'BINANCEF:BTCUSDT_261225']) {
@@ -201,6 +279,27 @@ await test('normalizeYahoo: no expiries → a friendly "no options"', () => {
   assert.ok(n.none && /EURUSD=X/.test(n.none) && /US-listed stocks/.test(n.none));
   assert.ok(normalizeYahoo({ optionChain: { result: [] } }, { symbol: 'YAHOO:NOPE' }).none);
   assert.ok(normalizeYahoo(null, { symbol: 'YAHOO:NOPE' }).none);
+});
+
+await test('index spreads preserve both settlement series and never pair contracts across them', () => {
+  const cfg = { direction: 1, movePct: 4, fee: 0.65, now: NOW * 1000 };
+  const contract = (root, strike, bid, ask) => ({ ...yContract('C', strike, EXP2),
+    contractSymbol: yContract('C', strike, EXP2).contractSymbol.replace('XYZ', root), bid, ask });
+  const data = yahooFixture(EXP2);
+  const page = data.optionChain.result[0].options[0];
+  page.calls = [contract('SPXW', 100, 2.9, 3), contract('SPX', 105, 1, 1.1)];
+  page.puts = [];
+  const chain = (now) => ({ ...analyzeChain(normalizeYahoo(data, { symbol: 'YAHOO:^SPX', now }), { now }), updated: now });
+  assert.equal(findDebitSpreads(chain(cfg.now), cfg).rows.length, 0);
+
+  page.calls.push(contract('SPXW', 105, 1, 1.1), contract('SPX', 100, 2.9, 3));
+  const mixed = chain(cfg.now);
+  assert.deepEqual(mixed.indexSeries.map(({ root, rows }) => [root, rows.length]), [['SPXW', 2], ['SPX', 2]]);
+  const rows = findDebitSpreads(mixed, cfg).rows;
+  assert.deepEqual(rows.map(({ root, settlement }) => [root, settlement]), [['SPXW', 'PM'], ['SPX', 'AM']]);
+  assert.ok(rows.every(({ long, short, root }) => [long, short].every(({ symbol }) => symbol.slice(0, -15) === root)));
+  const afterAmCutoff = (yahooExpiresAt(EXP2) - 26 * 3600 + 3 * 3600) * 1000;
+  assert.deepEqual(findDebitSpreads(chain(afterAmCutoff), { ...cfg, now: afterAmCutoff }).rows.map(({ root }) => root), ['SPXW']);
 });
 
 await test('parseDeribitName: coin, expiry at 08:00 UTC, strike, call or put', () => {
@@ -504,6 +603,8 @@ await test('optionsUnderlying: a contract chart keeps its underlying\'s options'
   assert.equal(optionsUnderlying(undefined), '');
   // Roots that aren't the underlying's ticker: index weeklies, share classes.
   assert.equal(optionsUnderlying('YAHOO:SPXW261204C06900000'), 'YAHOO:^SPX');
+  assert.equal(optionsUnderlying('YAHOO:SPXO261216P06900000'), 'YAHOO:^SPX');
+  assert.equal(optionsUnderlying('YAHOO:^GSPC'), 'YAHOO:^SPX');
   assert.equal(optionsUnderlying('YAHOO:NDXP261204P21000000'), 'YAHOO:^NDX');
   assert.equal(optionsUnderlying('YAHOO:VIX261216C00020000'), 'YAHOO:^VIX');
   assert.equal(optionsUnderlying('YAHOO:BRKB261218C00500000'), 'YAHOO:BRK-B');

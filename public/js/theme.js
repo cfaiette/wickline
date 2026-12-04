@@ -1,7 +1,7 @@
 // Appearance: theme presets plus any color the user picks. Each preset has a dark and a light
 // palette; the user's own colors are stored per mode on top of the chosen preset.
 
-import { store, withAlpha } from './util.js';
+import { hexToRgb, luminance, store, withAlpha } from './util.js';
 import { setChartPalette } from './chart-view.js';
 import { setTrendColors } from './indicators.js';
 import { t } from './i18n.js';
@@ -87,17 +87,8 @@ export const FIELDS = [
 ];
 
 // --- color math --------------------------------------------------------------------------
-const rgb = (hex) => {
-  const h = hex.replace('#', '');
-  const n = parseInt(h.length === 3 ? h.replace(/./g, '$&$&') : h, 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-};
 const toHex = (c) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`.toUpperCase();
-export const mix = (a, b, t) => { const x = rgb(a), y = rgb(b); return toHex(x.map((v, i) => v + (y[i] - v) * t)); };
-const luminance = (hex) => {
-  const [r, g, b] = rgb(hex).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-};
+export const mix = (a, b, t) => { const x = hexToRgb(a), y = hexToRgb(b); return toHex(x.map((v, i) => v + (y[i] - v) * t)); };
 
 // --- state --------------------------------------------------------------------------------
 let state = load();

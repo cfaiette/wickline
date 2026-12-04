@@ -19,6 +19,7 @@ import { parseFomc, shapeEcon, shapeEarnings } from './lib/calendar.mjs';
 import { MARKETS, MARKET_ORDER, FX_FALLBACK, usCountries, quoteCapUsd, shapeIntlEarnings, shapeListings, mergeMarkets } from './lib/markets.mjs';
 import { HEATMAP_MARKETS, heatmapMarket, marketStocks } from './lib/heatmap-markets.mjs';
 import { optionsQuery, optionsBody } from './lib/options.mjs';
+import { optionUniverse } from './lib/option-universe.mjs';
 import { communityFile, isCommunityPath } from './lib/community.mjs';
 import { envProxy, onServerProxyChange, setServerProxy } from './lib/proxy.mjs';
 import { parseTf, yahooPlan, aggregateSessions, sessionStart } from './public/js/timeframes.js';
@@ -1096,6 +1097,7 @@ async function handleApi(url, req, res) {
       res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store', ...CORS });
       return res.end(body);
     }
+    if (url.pathname === '/api/options/universe') return sendJson(res, 200, await optionUniverse());
     // Option chains (lib/options.mjs): Yahoo for US stocks and ETFs, Deribit for BTC and ETH.
     if (url.pathname === '/api/options') {
       const q = optionsQuery(p.get('symbol'), p.get('expiry'));

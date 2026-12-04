@@ -76,10 +76,23 @@ export function formatVolume(v) {
 
 export const uid = () => Math.random().toString(36).slice(2, 10);
 
-/** '#rrggbb' (or '#rgb') plus an opacity -> 'rgba(r, g, b, a)'. */
-export function withAlpha(hex, a) {
+export function hexToRgb(hex) {
   let h = hex.replace('#', '');
   if (h.length === 3) h = h.replace(/./g, '$&$&');
   const n = parseInt(h, 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+export function luminance(hex) {
+  const [r, g, b] = hexToRgb(hex).map((channel) => {
+    const v = channel / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** '#rrggbb' (or '#rgb') plus an opacity -> 'rgba(r, g, b, a)'. */
+export function withAlpha(hex, a) {
+  const [r, g, b] = hexToRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
 }

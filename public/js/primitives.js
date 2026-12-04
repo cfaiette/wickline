@@ -1,6 +1,7 @@
 // Custom canvas pieces drawn through the chart library's plugin interface.
 
 import { t } from './i18n.js';
+import { luminance } from './util.js';
 
 const DAY = 86400;
 
@@ -147,7 +148,8 @@ export class Countdown {
     this._axis = [{
       coordinate: () => this.y(),
       text: () => this.text,
-      textColor: () => '#FFFFFF',
+      // Choose whichever foreground has higher contrast with the candle color.
+      textColor: () => luminance(this.color) > 0.179 ? '#000000' : '#FFFFFF',
       backColor: () => this.color,
       visible: () => this.visible,
       tickVisible: () => false,
