@@ -408,6 +408,8 @@ export default {
   'chart.replay.playAria': 'Lecture ou pause',
   'chart.replay.stepTitle': 'Bougie suivante (Shift+→)',
   'chart.replay.stepAria': 'Bougie suivante',
+  'chart.replay.previousOpen': 'Ouverture de la séance précédente',
+  'chart.replay.nextOpen': 'Ouverture de la séance suivante',
   'chart.replay.speedTitle': 'Bougies par seconde',
   'chart.replay.speedAria': 'Vitesse du replay',
   'chart.replay.exitTitle': 'Retour au graphique en direct',

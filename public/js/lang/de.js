@@ -408,6 +408,8 @@ export default {
   'chart.replay.playAria': 'Abspielen oder pausieren',
   'chart.replay.stepTitle': 'Nächste Kerze (Shift+→)',
   'chart.replay.stepAria': 'Nächste Kerze',
+  'chart.replay.previousOpen': 'Eröffnung der vorherigen Sitzung',
+  'chart.replay.nextOpen': 'Eröffnung der nächsten Sitzung',
   'chart.replay.speedTitle': 'Kerzen pro Sekunde',
   'chart.replay.speedAria': 'Replay-Tempo',
   'chart.replay.exitTitle': 'Zurück zum Live-Chart',

@@ -56,6 +56,21 @@ test('rsi stays within 0..100 on random data', () => {
   for (const v of rsi(bars.map((b) => b.close), 14)) if (Number.isFinite(v)) assert.ok(v >= 0 && v <= 100, String(v));
 });
 
+test('live EMA, RSI and volume match a full calculation after ticks, appends and corrections', () => {
+  for (const type of ['ema', 'rsi', 'volume']) {
+    const def = INDICATORS[type];
+    const params = { ...defaultParams(type), source: 'hlc3' };
+    const data = bars.slice(0, 100);
+    const out = def.calc(data, params, ctx);
+    for (const [index, candle] of [[99, { ...data[99], close: 80, volume: 3 }], [99, bars[99]],
+      [100, bars[100]], [101, bars[101]], [50, { ...bars[50], close: 120, volume: 1 }]]) {
+      data[index] = candle;
+      assert.equal(def.update(data, params, out, index), true, type);
+      assert.deepEqual(out, def.calc(data, params, ctx), type);
+    }
+  }
+});
+
 test('stdev of a constant is 0', () => {
   assert.ok(close(stdev([5, 5, 5, 5, 5], 3).at(-1), 0));
 });

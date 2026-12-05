@@ -35,6 +35,39 @@ test('chart actions remove either bracket independently from the replay position
   assert.equal(live.positions[S].tp, 110);
 });
 
+test('dragging an entry line adds only the missing bracket in the correct direction', () => {
+  for (const side of ['buy', 'sell']) {
+    const long = side === 'buy';
+    const existingSl = long ? 95 : 105;
+    const target = long ? 110 : 90;
+    const replayAccount = new PaperAccount();
+    assert.ok(replayAccount.placeOrder({ symbol: S, side, type: 'market', qty: 1, sl: existingSl }, { price: 100, time: 1 }).ok);
+    const view = { state: { symbol: S }, replay: {}, replayAccount };
+    const changed = [];
+    const panel = Object.assign(Object.create(TradingPanel.prototype), {
+      evaluate: true, changed: (acct) => changed.push(acct), toast: (error) => assert.fail(error),
+    });
+    const entry = () => paperLines(replayAccount, S).find(({ id }) => id === `pos:${S}`);
+    assert.equal(entry().drag, true);
+    assert.equal(entry().brackets[long ? 'above' : 'below'].kind, 'tp');
+    assert.equal(entry().brackets[long ? 'below' : 'above'], null);
+    panel.onDrag(view, `pos:${S}`, long ? 94 : 106, 'sl');
+    panel.onDrag(view, `pos:${S}`, long ? 94 : 106, 'tp');
+    panel.onDrag(view, `pos:${S}`, target, 'tp');
+    panel.onDrag(view, `pos:${S}`, long ? 115 : 85, 'tp');
+    const position = replayAccount.positions[S];
+    assert.equal(position.tp, target);
+    assert.equal(position.sl, existingSl);
+    assert.equal(position.avg, 100);
+    assert.equal(entry().drag, false);
+    assert.deepEqual(changed, [replayAccount]);
+    panel.onLineAction(view, `sl:${S}`);
+    panel.onDrag(view, `pos:${S}`, long ? 94 : 106, 'sl');
+    assert.equal(position.sl, long ? 94 : 106);
+    assert.equal(position.tp, target);
+  }
+});
+
 test('market orders: open, add, average price, close with P&L', () => {
   const a = new PaperAccount();
   assert.equal(a.cash, PAPER_DEFAULTS.balance);

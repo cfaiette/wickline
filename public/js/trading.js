@@ -45,7 +45,10 @@ export function paperLines(acct, symbol) {
   if (p) {
     const long = p.qty > 0;
     const at = (price) => (price - p.avg) * p.qty;
-    lines.push({ id: `pos:${symbol}`, price: p.avg, color: long ? COLORS.long : COLORS.short, style: 'solid', drag: false, action: t('trade.closePos'),
+    const missing = (kind) => p[kind] == null ? { kind, color: COLORS[kind], title: REASON[kind === 'tp' ? 'Take profit' : 'Stop loss'] } : null;
+    const brackets = { above: missing(long ? 'tp' : 'sl'), below: missing(long ? 'sl' : 'tp') };
+    lines.push({ id: `pos:${symbol}`, price: p.avg, color: long ? COLORS.long : COLORS.short, style: 'solid',
+      drag: !!(brackets.above || brackets.below), brackets, action: t('trade.closePos'),
       title: t(long ? 'trade.line.long' : 'trade.line.short', { qty: fmtQty(p.qty), pnl: money(acct.unrealized(symbol), true) }) });
     if (p.sl != null) lines.push({ id: `sl:${symbol}`, price: p.sl, color: COLORS.sl, style: 'dashed', drag: true, action: t('common.remove'),
       title: t('trade.line.sl', { pnl: money(at(p.sl), true) }) });
@@ -230,12 +233,15 @@ export class TradingPanel {
       view.replayAccount.last[sym] = view.lastBar?.close;
       view.replayAccount.clock = view.replay.clock;
       this.toast(t('trade.toast.replayStart', { balance: money(balance) }));
-    } else if (event === 'bar' && view.replayAccount) {
+    } else if ((event === 'bar' || event === 'advance') && view.replayAccount) {
       const acct = view.replayAccount;
-      const start = view.utcAt(payload.time);
-      const end = start + view.tf.sec;
-      const fills = start < (acct.clock ?? 0) - 1 ? acct.tick(sym, payload.close, end) : acct.bar(sym, payload, start);
-      acct.clock = Math.max(acct.clock ?? 0, end);
+      const fills = [];
+      for (const bar of event === 'advance' ? payload : [payload]) {
+        const start = view.utcAt(bar.time);
+        const end = start + view.tf.sec;
+        fills.push(...(start < (acct.clock ?? 0) - 1 ? acct.tick(sym, bar.close, end) : acct.bar(sym, bar, start)));
+        acct.clock = Math.max(acct.clock ?? 0, end);
+      }
       this.handleFills(acct, fills);
     } else if (event === 'resume' && view.replayAccount) {
       view.replayAccount.last[sym] = view.lastBar?.close;
@@ -317,12 +323,19 @@ export class TradingPanel {
     } else this.handleFills(acct, res.fills, true);
   }
 
-  /** A paper line was dragged on a chart: move the stop, target or order. */
-  onDrag(view, id, price) {
+  /** A paper line was dragged on a chart: add a missing bracket or move an existing line. */
+  onDrag(view, id, price, bracket) {
     const acct = this.accountFor(view);
+    if (view.replayPick || (!this.evaluate && acct === this.live)) return;
     const [kind, key] = [id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1)];
     let res;
-    if (kind === 'sl' || kind === 'tp') res = acct.setBracket(key, { [kind]: price });
+    if (kind === 'pos') {
+      const position = acct.positions[key];
+      if (key !== view.state.symbol || !position || !Number.isFinite(price) || price <= 0 || price === position.avg) return;
+      const expected = (price > position.avg) === (position.qty > 0) ? 'tp' : 'sl';
+      if (bracket !== expected || position[bracket] != null) return;
+      res = acct.setBracket(key, { [bracket]: price });
+    } else if (kind === 'sl' || kind === 'tp') res = acct.setBracket(key, { [kind]: price });
     else if (kind === 'ord') res = acct.modifyOrder(key, { price }, { price: this.priceOf(view), time: this.timeOf(view) });
     if (res && !res.ok) this.toast(res.error);
     if (res?.fills?.length) this.handleFills(acct, res.fills, true);

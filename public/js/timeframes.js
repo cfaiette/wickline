@@ -222,6 +222,39 @@ export function guessSessionOpen(bars) {
   return open;
 }
 
+/** Find the opening candle on each loaded trading date. Continuous markets use UTC midnight. */
+export function replaySessionOpens(bars, barSeconds, { offset = 0, open = null, starts = [] } = {}) {
+  if (barSeconds > DAY) return [];
+  const byDay = new Map(starts.map((time) => [Math.floor((time - offset) / DAY), time]));
+  const sessions = [];
+  let lastDay;
+  for (const [index, { time }] of bars.entries()) {
+    const day = Math.floor((time - offset) / DAY);
+    if (day === lastDay) continue;
+    const openingTime = byDay.get(day) ?? (open == null ? time : day * DAY + offset + open);
+    // Grouped candles may straddle the open when extended hours are displayed.
+    if (time + barSeconds <= openingTime) continue;
+    // The first loaded day can begin partway through its session.
+    if (index === 0 && time >= openingTime + barSeconds) { lastDay = day; continue; }
+    sessions.push({ day, index });
+    lastDay = day;
+  }
+  return sessions;
+}
+
+export function adjacentReplayOpens(sessions, day) {
+  let lo = 0, hi = sessions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sessions[mid].day < day) lo = mid + 1;
+    else hi = mid;
+  }
+  return {
+    previous: sessions[lo - 1]?.index,
+    next: sessions[lo + Number(sessions[lo]?.day === day)]?.index,
+  };
+}
+
 /**
  * Stocks: groups intraday bars (in exchange time) into bars of `size` seconds that restart with
  * each session, so they line up with its open (9:30, 11:30, 13:30 … for 2h, or from 4:00 with

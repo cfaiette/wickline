@@ -206,6 +206,7 @@ function normalizeChart(json, tfCfg) {
   // Grouped timeframes restart at each session's open (from Yahoo's trading periods; a day they
   // don't cover starts at its first bar). The chart starts live bars of a new session there too.
   const sess = tfCfg.daily ? null : sessionOpens(m, off, tfCfg.prepost);
+  const regular = tfCfg.prepost && sess ? sessionOpens(m, off, false) : sess;
   if (tfCfg.aggregate) {
     const anchor = sess.starts.length ? (t) => sessionStart(t, null, sess.starts) : null;
     bars = aggregateSessions(bars, tfCfg.aggregate, { anchor });
@@ -227,6 +228,8 @@ function normalizeChart(json, tfCfg) {
       },
       tzOffset: off,
       sessionOpen: sess?.open ?? null, // seconds after midnight, chart time
+      regularSessionOpen: regular?.open ?? null,
+      regularSessionStarts: regular?.starts ?? [],
     },
     bars,
   };

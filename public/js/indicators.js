@@ -23,15 +23,17 @@ const nanArray = (n) => new Array(n).fill(NaN);
 const pick = (bars, key) => bars.map((b) => b[key]);
 
 export const SOURCES = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4'];
-export function source(bars, name = 'close') {
+function sourceReader(name) {
   switch (name) {
-    case 'hl2': return bars.map((b) => (b.high + b.low) / 2);
-    case 'hlc3': return bars.map((b) => (b.high + b.low + b.close) / 3);
-    case 'ohlc4': return bars.map((b) => (b.open + b.high + b.low + b.close) / 4);
-    case 'open': case 'high': case 'low': case 'volume': return pick(bars, name);
-    default: return pick(bars, 'close');
+    case 'hl2': return (b) => (b.high + b.low) / 2;
+    case 'hlc3': return (b) => (b.high + b.low + b.close) / 3;
+    case 'ohlc4': return (b) => (b.open + b.high + b.low + b.close) / 4;
+    case 'open': case 'high': case 'low': case 'volume': return (b) => b[name];
+    default: return (b) => b.close;
   }
 }
+
+export const source = (bars, name) => bars.map(sourceReader(name));
 
 export function sma(src, len) {
   const out = nanArray(src.length);
@@ -46,6 +48,8 @@ export function sma(src, len) {
   return out;
 }
 
+const smooth = (previous, value, alpha) => alpha * value + (1 - alpha) * previous;
+
 /** Exponential average seeded with an SMA. alpha defaults to 2/(len+1); 1/len gives Wilder's RMA. */
 export function ema(src, len, alpha = 2 / (len + 1)) {
   const out = nanArray(src.length);
@@ -58,7 +62,7 @@ export function ema(src, len, alpha = 2 / (len + 1)) {
       if (count === len) { prev = sum / len; out[i] = prev; }
       continue;
     }
-    prev = alpha * v + (1 - alpha) * prev;
+    prev = smooth(prev, v, alpha);
     out[i] = prev;
   }
   return out;
@@ -214,11 +218,18 @@ export function alma(src, len, offset = 0.85, sigma = 6) {
   return out;
 }
 
-export function rsi(src, len) {
+const rsiValue = (gain, loss) => !isNum(gain) ? NaN : loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+const RSI_AVERAGES = Symbol('RSI averages');
+
+function rsiAverages(src, len) {
   const gain = src.map((v, i) => (i === 0 ? NaN : Math.max(v - src[i - 1], 0)));
   const loss = src.map((v, i) => (i === 0 ? NaN : Math.max(src[i - 1] - v, 0)));
-  const ag = rma(gain, len), al = rma(loss, len);
-  return ag.map((g, i) => (!isNum(g) ? NaN : al[i] === 0 ? 100 : 100 - 100 / (1 + g / al[i])));
+  return { gain: rma(gain, len), loss: rma(loss, len) };
+}
+
+export function rsi(src, len) {
+  const { gain, loss } = rsiAverages(src, len);
+  return gain.map((g, i) => rsiValue(g, loss[i]));
 }
 
 export function macd(src, fast = 12, slow = 26, signal = 9) {
@@ -880,7 +891,20 @@ export const optionLabel = (p, o) => (p.optionLabels && Object.hasOwn(p.optionLa
 export const INDICATORS = {
   // --- Moving averages ------------------------------------------------------
   sma: maDef(t('ind.sma.name'), 'SMA', t('ind.sma.desc'), 20, sma),
-  ema: maDef(t('ind.ema.name'), 'EMA', t('ind.ema.desc'), 21, (s, len) => ema(s, len)),
+  ema: {
+    ...maDef(t('ind.ema.name'), 'EMA', t('ind.ema.desc'), 21, (s, len) => ema(s, len)),
+    update(bars, p, out, from) {
+      let previous = out.ma[from - 1];
+      if (!isNum(previous)) return false;
+      const read = sourceReader(p.source);
+      const alpha = 2 / (p.length + 1);
+      for (let i = from; i < bars.length; i++) {
+        const value = read(bars[i]);
+        out.ma[i] = isNum(value) ? (previous = smooth(previous, value, alpha)) : NaN;
+      }
+      return true;
+    },
+  },
   wma: maDef(t('ind.wma.name'), 'WMA', t('ind.wma.desc'), 9, wma),
   hma: maDef(t('ind.hma.name'), 'HMA', t('ind.hma.desc'), 9, hma),
   dema: maDef(t('ind.dema.name'), 'DEMA', t('ind.dema.desc'), 9, dema),
@@ -1182,7 +1206,31 @@ export const INDICATORS = {
     levels: [70, 30],
     fills: [levelsFill(70, 30, 'rgba(126, 87, 194, 0.08)')],
     plots: [{ key: 'rsi', title: 'RSI', color: '#7E57C2' }],
-    calc: (bars, p) => ({ rsi: rsi(source(bars, p.source), p.length) }),
+    calc(bars, p) {
+      const averages = rsiAverages(source(bars, p.source), p.length);
+      return { rsi: averages.gain.map((gain, i) => rsiValue(gain, averages.loss[i])), [RSI_AVERAGES]: averages };
+    },
+    update(bars, p, out, from) {
+      const { gain, loss } = out[RSI_AVERAGES];
+      let averageGain = gain[from - 1];
+      let averageLoss = loss[from - 1];
+      if (!isNum(averageGain) || !isNum(averageLoss)) return false;
+      const read = sourceReader(p.source);
+      const alpha = 1 / p.length;
+      let previous = read(bars[from - 1]);
+      for (let i = from; i < bars.length; i++) {
+        const value = read(bars[i]);
+        const change = value - previous;
+        if (!isNum(change)) return false;
+        previous = value;
+        averageGain = smooth(averageGain, Math.max(change, 0), alpha);
+        averageLoss = smooth(averageLoss, Math.max(-change, 0), alpha);
+        gain[i] = averageGain;
+        loss[i] = averageLoss;
+        out.rsi[i] = rsiValue(gain[i], loss[i]);
+      }
+      return true;
+    },
   },
   stochrsi: {
     name: t('ind.stochrsi.name'), short: 'Stoch RSI', description: t('ind.stochrsi.desc'), category: 'Oscillators', overlay: false, precision: 2,
@@ -1596,6 +1644,10 @@ export const INDICATORS = {
       colorFn: (i, out, bars) => alpha(bars[i].close >= bars[i].open ? UP : DOWN, 0.45),
     }],
     calc: (bars) => ({ vol: bars.map((b) => b.volume) }),
+    update(bars, _params, out, from) {
+      for (let i = from; i < bars.length; i++) out.vol[i] = bars[i].volume;
+      return true;
+    },
   },
   obv: {
     name: t('ind.obv.name'), short: 'OBV', description: t('ind.obv.desc'), category: 'Volume', overlay: false, format: 'volume',

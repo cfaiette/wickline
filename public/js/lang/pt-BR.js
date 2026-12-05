@@ -408,6 +408,8 @@ export default {
   'chart.replay.playAria': 'Reproduzir ou pausar',
   'chart.replay.stepTitle': 'Próximo candle (Shift+→)',
   'chart.replay.stepAria': 'Próximo candle',
+  'chart.replay.previousOpen': 'Abertura da sessão anterior',
+  'chart.replay.nextOpen': 'Abertura da próxima sessão',
   'chart.replay.speedTitle': 'Candles por segundo',
   'chart.replay.speedAria': 'Velocidade do replay',
   'chart.replay.exitTitle': 'Voltar ao gráfico ao vivo',

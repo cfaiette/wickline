@@ -408,6 +408,8 @@ export default {
   'chart.replay.playAria': '再生または一時停止',
   'chart.replay.stepTitle': '次の足（Shift+→）',
   'chart.replay.stepAria': '次の足',
+  'chart.replay.previousOpen': '前の取引日の開始',
+  'chart.replay.nextOpen': '次の取引日の開始',
   'chart.replay.speedTitle': '1秒あたりの本数',
   'chart.replay.speedAria': 'リプレイ速度',
   'chart.replay.exitTitle': 'リアルタイムのチャートに戻る',

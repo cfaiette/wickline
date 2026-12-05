@@ -408,6 +408,8 @@ export default {
   'chart.replay.playAria': '재생 또는 일시정지',
   'chart.replay.stepTitle': '다음 캔들 (Shift+→)',
   'chart.replay.stepAria': '다음 캔들',
+  'chart.replay.previousOpen': '이전 거래일 개장',
+  'chart.replay.nextOpen': '다음 거래일 개장',
   'chart.replay.speedTitle': '초당 캔들 수',
   'chart.replay.speedAria': '리플레이 속도',
   'chart.replay.exitTitle': '실시간 차트로 돌아가기',

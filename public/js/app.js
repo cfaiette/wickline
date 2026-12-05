@@ -196,7 +196,7 @@ function createView(state) {
         screener.setReplayTime(x.replay?.clock ?? null, x.meta.tzOffset || 0, x.state.symbol);
       }
     },
-    onPaperDrag: (x, id, price) => trading.onDrag(x, id, price),
+    onPaperDrag: (x, id, price, bracket) => trading.onDrag(x, id, price, bracket),
     onPaperAction: (x, id) => trading.onLineAction(x, id),
     onQuickTrade: (x, side, qty) => { setActive(x); trading.quickTrade(x, side, qty); },
     onQuickQty: (x, qty) => trading.setQty(qty, x.state.symbol),

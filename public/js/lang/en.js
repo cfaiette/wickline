@@ -411,6 +411,8 @@ export default {
   'chart.replay.playAria': 'Play or pause',
   'chart.replay.stepTitle': 'Next candle (Shift+→)',
   'chart.replay.stepAria': 'Next candle',
+  'chart.replay.previousOpen': 'Previous session open',
+  'chart.replay.nextOpen': 'Next session open',
   'chart.replay.speedTitle': 'Candles per second',
   'chart.replay.speedAria': 'Replay speed',
   'chart.replay.exitTitle': 'Back to the live chart',

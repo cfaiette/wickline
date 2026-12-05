@@ -408,6 +408,8 @@ export default {
   'chart.replay.playAria': 'Riproduci o metti in pausa',
   'chart.replay.stepTitle': 'Candela successiva (Shift+→)',
   'chart.replay.stepAria': 'Candela successiva',
+  'chart.replay.previousOpen': 'Apertura della sessione precedente',
+  'chart.replay.nextOpen': 'Apertura della sessione successiva',
   'chart.replay.speedTitle': 'Candele al secondo',
   'chart.replay.speedAria': 'Velocità del replay',
   'chart.replay.exitTitle': 'Torna al grafico live',

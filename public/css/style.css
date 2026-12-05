@@ -1072,7 +1072,8 @@ body.popout .hide-popout { display: none; }
 /* ---------------- Bar replay ---------------- */
 .replay-bar {
   position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 6;
-  display: flex; align-items: center; gap: 2px; padding: 4px;
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px; padding: 4px;
+  width: max-content; max-width: calc(100% - 16px);
   background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
 }
 .replay-bar > button { height: 30px; min-width: 30px; display: grid; place-items: center; border-radius: 6px; color: var(--text); }

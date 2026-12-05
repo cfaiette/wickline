@@ -408,6 +408,8 @@ export default {
   'chart.replay.playAria': 'Reproducir o pausar',
   'chart.replay.stepTitle': 'Vela siguiente (Mayús+→)',
   'chart.replay.stepAria': 'Vela siguiente',
+  'chart.replay.previousOpen': 'Apertura de la sesión anterior',
+  'chart.replay.nextOpen': 'Apertura de la sesión siguiente',
   'chart.replay.speedTitle': 'Velas por segundo',
   'chart.replay.speedAria': 'Velocidad de repetición',
   'chart.replay.exitTitle': 'Volver al gráfico en vivo',

@@ -4,7 +4,7 @@
 
 import * as LWC from '../vendor/lightweight-charts.mjs';
 import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName } from './datafeed.js';
-import { formatReplayTime, tfIdOf } from './timeframes.js';
+import { adjacentReplayOpens, formatReplayTime, replaySessionOpens, tfIdOf } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
 import { DrawingLayer, DRAW_COLORS, SYMBOL_SIZE, TOOLS, isSymbol } from './drawings.js';
 import { applyEntryVisibility, isHidden, setHiddenFlag, syncMarkers } from './entry-visibility.js';
@@ -163,6 +163,7 @@ const ICON_TRASH = '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M5 
 const ICON_PLAY = '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>';
 const ICON_PAUSE = '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M7.5 5.5h3v13h-3zM13.5 5.5h3v13h-3z" fill="currentColor"/></svg>';
 const ICON_STEP = '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 5.5v13l9-6.5z" fill="currentColor"/><path d="M16.5 5.5h2.5v13h-2.5z" fill="currentColor"/></svg>';
+const replayOpenIcon = (arrow) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18${arrow}"/></svg>`;
 const ICON_CUT = '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 3v18" stroke="currentColor" stroke-width="1.8" stroke-dasharray="2.5 2.5"/><path d="M5 9l-2 3 2 3M19 9l2 3-2 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 export const REPLAY_SPEEDS = [[0.5, '0.5×'], [1, '1×'], [2, '2×'], [3, '3×'], [5, '5×'], [10, '10×']];
 const ICON_TO_LATEST = '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 7l5 5-5 5M12 7l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -314,6 +315,8 @@ export class ChartView {
         <button data-rp="pick" title="${t('chart.replay.pickAgain')}" aria-label="${t('chart.replay.pickAgain')}">${ICON_CUT}</button>
         <button data-rp="play" title="${t('chart.replay.playTitle')}" aria-label="${t('chart.replay.playAria')}">${ICON_PLAY}</button>
         <button data-rp="step" title="${t('chart.replay.stepTitle')}" aria-label="${t('chart.replay.stepAria')}">${ICON_STEP}</button>
+        <button data-rp="previous-open" title="${t('chart.replay.previousOpen')}" aria-label="${t('chart.replay.previousOpen')}">${replayOpenIcon('M16 15H8m3-3-3 3 3 3')}</button>
+        <button data-rp="next-open" title="${t('chart.replay.nextOpen')}" aria-label="${t('chart.replay.nextOpen')}">${replayOpenIcon('M8 15h8m-3-3 3 3-3 3')}</button>
         <select data-rp="speed" title="${t('chart.replay.speedTitle')}" aria-label="${t('chart.replay.speedAria')}">${REPLAY_SPEEDS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
         <span class="rp-time"></span>
         <button data-rp="exit" class="rp-exit" title="${t('chart.replay.exitTitle')}">${t('chart.replay.exit')}</button>
@@ -532,6 +535,8 @@ export class ChartView {
       const act = e.target.closest('[data-rp]')?.dataset.rp;
       if (act === 'play') this.toggleReplayPlay();
       if (act === 'step') { this.pauseReplay(); this.replayStep(); }
+      if (act === 'previous-open') this.jumpReplayOpen('previous');
+      if (act === 'next-open') this.jumpReplayOpen('next');
       if (act === 'pick') this.startReplayPick();
       if (act === 'exit') this.stopReplay();
       if (act === 'cancel') this.cancelReplayPick();
@@ -951,6 +956,9 @@ export class ChartView {
 
   applyScriptResult(entry, res, times, forceLegend) {
     const def = scriptDef(res);
+    const previousOut = entry.out;
+    const previousPlots = entry.def?.plots;
+    const previousTimes = entry.scriptTimes;
     // Settings as the script now declares them: defaults for new inputs (so settings show them), and a
     // value saved for an input of another type (text last run, a number now…) is replaced, never reused.
     const params = coerceParams(entry.inst.params, def.params);
@@ -970,9 +978,24 @@ export class ChartView {
     }
     entry.out = Object.fromEntries(res.plots.map((p) => [p.key, p.values]));
     entry.outLen = times.length;
-    for (const { plot, api } of entry.series) {
-      if (!structural && !entry.inst.colors?.[plot.key]) api.applyOptions({ color: plot.color });
-      api.setData(times.map((t, i) => this.seriesPoint(entry, plot, i, t)));
+    entry.scriptTimes = times;
+    const stableTimes = !structural && previousTimes?.length > 0 && times.length >= previousTimes.length
+      && previousTimes.every((time, i) => time === times[i]);
+    for (const [k, { plot, api }] of entry.series.entries()) {
+      const previousPlot = previousPlots?.[k];
+      if (!structural && !entry.inst.colors?.[plot.key] && previousPlot?.color !== plot.color) api.applyOptions({ color: plot.color });
+      const previous = previousOut?.[plot.key];
+      const next = entry.out[plot.key];
+      const samePoint = (i) => Object.is(previous[i], next[i]) && previousPlot?.colorsArr?.[i] === plot.colorsArr?.[i];
+      // Scripts can revise history. Only use the tail update after checking the unchanged prefix.
+      if (stableTimes && previous && next && previous.length === previousTimes.length
+        && previous.every((_, i) => i === previous.length - 1 || samePoint(i))) {
+        for (let i = previousTimes.length - 1; i < times.length; i++) {
+          if (i >= previous.length || !samePoint(i)) api.update(this.seriesPoint(entry, plot, i, times[i]));
+        }
+      } else {
+        api.setData(times.map((time, i) => this.seriesPoint(entry, plot, i, time)));
+      }
     }
     // Markers go on the price series for overlays, else on the script's own first plot.
     const target = def.overlay ? this.main : entry.series[0]?.api;
@@ -1265,6 +1288,7 @@ export class ChartView {
 
   destroy() {
     this.destroyed = true;
+    this.drag?.cancel();
     clearTimeout(this.replay?.timer);
     VIEWS.delete(this);
     this.loadGen++;
@@ -1448,7 +1472,10 @@ export class ChartView {
       if (this.replay) this.endReplay();
       this.bars = [];
       this.main.setData([]);
-      for (const entry of this.live.values()) for (const { api } of entry.series) api.setData([]);
+      for (const entry of this.live.values()) {
+        entry.scriptTimes = null;
+        for (const { api } of entry.series) api.setData([]);
+      }
       this.seriesLen = 0;
       this.drawings.setContext(this.state.symbol, tf.sec);
       this.drawings.setBars(this.bars);
@@ -1471,6 +1498,7 @@ export class ChartView {
       if (this.replay) {
         this.replay.all = older.concat(this.replay.all);
         this.replay.idx += older.length;
+        this.syncReplayBar();
       }
       this.renderAll(false); // the chart keeps its scroll position when data is prepended
       return older.length;
@@ -1691,7 +1719,9 @@ export class ChartView {
       for (let i = from; i < n; i++) this.main.update(this.mainPoint(i), i < prevLen - 1);
       for (const entry of this.live.values()) {
         if (entry.script) { this.runScript(entry); continue; }
-        entry.out = entry.def.calc(this.bars, entry.inst.params, { tfSec: this.tf.sec });
+        if (!entry.out || from > entry.outLen || !entry.def.update?.(this.bars, entry.inst.params, entry.out, from)) {
+          entry.out = entry.def.calc(this.bars, entry.inst.params, { tfSec: this.tf.sec });
+        }
         entry.outLen = n;
         for (const { plot, api } of entry.series) {
           for (let i = from; i < n; i++) api.update(this.seriesPoint(entry, plot, i), i < prevLen - 1);
@@ -1796,15 +1826,17 @@ export class ChartView {
   }
 
   /** Replays from candle i: candles after it are hidden until played. */
-  startReplay(i) {
+  startReplay(i, { advance = false } = {}) {
     const all = this.replay?.all || this.bars;
     if (!all[i]) return;
+    const skipped = advance ? all.slice(this.replay.idx + 1, i + 1) : null;
+    const opens = this.replay?.opens;
     clearTimeout(this.replay?.timer);
     const speed = this.replay?.speed || 1;
     this.replayPick = false;
     this.q('.rp-banner').hidden = true;
     this.q('.rp-pick').hidden = true;
-    this.replay = { all, idx: i, playing: false, speed, timer: null, clock: 0 };
+    this.replay = { all, idx: i, playing: false, speed, timer: null, clock: 0, opens };
     const scale = this.chart.timeScale();
     const range = scale.getVisibleLogicalRange();
     const width = range ? Math.max(30, range.to - range.from) : 150;
@@ -1817,7 +1849,26 @@ export class ChartView {
     this.q('[data-rp="speed"]').value = String(speed);
     this.syncReplayBar();
     this.setStatus('replay');
-    this.hooks.onReplay?.(this, 'start');
+    this.hooks.onReplay?.(this, advance ? 'advance' : 'start', skipped);
+  }
+
+  replayOpenTargets() {
+    const r = this.replay;
+    if (!r?.all[r.idx]) return {};
+    const offset = !this.tf.daily && this.isCrypto ? this.meta.tzOffset || 0 : 0;
+    if (r.opens?.bars !== r.all) {
+      const regular = this.meta.regularSession?.start;
+      const local = Number.isFinite(regular) ? ((regular + (this.meta.tzOffset || 0)) % DAY + DAY) % DAY : null;
+      const open = this.isCrypto || this.tf.daily ? 0 : this.meta.regularSessionOpen ?? local ?? this.meta.sessionOpen;
+      r.opens = { bars: r.all, sessions: replaySessionOpens(r.all, this.tf.sec, { offset, open, starts: this.meta.regularSessionStarts }) };
+    }
+    return adjacentReplayOpens(r.opens.sessions, Math.floor((r.all[r.idx].time - offset) / DAY));
+  }
+
+  jumpReplayOpen(direction) {
+    if (!this.replay || this.replayPick || !this.feed) return;
+    const index = this.replayOpenTargets()[direction];
+    if (index != null) this.startReplay(index, { advance: direction === 'next' });
   }
 
   /** Remove script output from the prior timeline before rendering the replay cut. */
@@ -1893,6 +1944,9 @@ export class ChartView {
     play.classList.toggle('on', r.playing);
     bar.querySelector('.rp-time').textContent = formatReplayTime(r.clock, this.meta.tzOffset || 0);
     bar.querySelector('[data-rp="step"]').disabled = r.idx >= r.all.length - 1;
+    const { previous, next } = this.replayOpenTargets();
+    bar.querySelector('[data-rp="previous-open"]').disabled = previous == null;
+    bar.querySelector('[data-rp="next-open"]').disabled = next == null;
   }
 
   /** Leaves the replay and reloads the live chart. */
@@ -1953,7 +2007,7 @@ export class ChartView {
   applyPaperLines() {
     if (!this.main) return;
     for (const [id, x] of this.paperLines) {
-      if (this.drag?.id === id) continue; // being dragged
+      if (this.drag?.id === id && !this.drag.creating) continue; // being moved
       const { price, color, title, style, action } = x.spec;
       const opts = {
         price, color, title: action ? '' : title, lineWidth: style === 'solid' ? 2 : 1, axisLabelVisible: true,
@@ -2001,7 +2055,8 @@ export class ChartView {
     const visible = [];
     for (const [id, { spec, label }] of this.paperLines) {
       if (!label) continue;
-      const y = this.main.priceToCoordinate(this.drag?.id === id ? this.drag.price : spec.price);
+      const moving = this.drag?.id === id && !this.drag.creating;
+      const y = this.main.priceToCoordinate(moving ? this.drag.price : spec.price);
       label.hidden = !width || y == null || y < 0 || y >= height;
       if (!label.hidden) visible.push({ label, y });
     }
@@ -2032,34 +2087,71 @@ export class ChartView {
     return best?.id || null;
   }
 
-  beginPaperDrag(p) {
+  beginPaperDrag(p, event) {
+    if (this.drag) return true;
     const id = this.paperHit(p.y);
     if (!id) return false;
     const x = this.paperLines.get(id);
-    this.drag = { id, price: x.spec.price };
+    const main = this.main;
+    const replay = this.replay;
+    const origin = x.spec.price;
+    const creating = !!x.spec.brackets;
+    const drag = this.drag = { id, creating, price: origin };
+    let preview = null;
+    let bracket = null;
+    const stillOpen = () => !this.destroyed && !this.replayPick && this.replay === replay && this.main === main
+      && this.paperLines.get(id) === x && x.spec.drag;
+    const removePreview = () => {
+      if (!preview) return;
+      try { main.removePriceLine(preview); } catch { /* the series was replaced */ }
+      preview = null;
+    };
     this.chart.applyOptions({ handleScroll: false, handleScale: false });
     const prec = this.meta.precision ?? 2;
     const move = (ev) => {
+      if (ev.pointerId !== event.pointerId || !stillOpen()) return;
       const q = this.paneCoords(ev, true);
       if (!q) return;
-      const price = this.main.coordinateToPrice(q.y);
-      if (!Number.isFinite(price) || price <= 0) return;
-      this.drag.price = Number(price.toFixed(prec));
-      x.line?.applyOptions({ price: this.drag.price });
+      if (creating && !this.dragged && Math.abs(q.y - p.y) <= 4) return;
       this.dragged = true;
+      const price = main.coordinateToPrice(q.y);
+      if (!Number.isFinite(price) || price <= 0) {
+        bracket = null;
+        removePreview();
+        return;
+      }
+      drag.price = Number(price.toFixed(prec));
+      if (!creating) { x.line?.applyOptions({ price: drag.price }); return; }
+      const side = drag.price > origin ? 'above' : 'below';
+      bracket = drag.price !== origin && x.spec.price === origin ? x.spec.brackets[side] : null;
+      this.chartEl.style.cursor = bracket ? 'ns-resize' : 'not-allowed';
+      if (!bracket) { removePreview(); return; }
+      const opts = { price: drag.price, title: bracket.title, color: bracket.color, lineWidth: 1, lineStyle: LWC.LineStyle.Dashed };
+      if (preview) preview.applyOptions(opts);
+      else preview = main.createPriceLine(opts);
     };
-    const up = () => {
+    const finish = (commit) => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      this.chart.applyOptions({ handleScroll: true, handleScale: true });
-      const { price } = this.drag;
+      window.removeEventListener('pointercancel', cancelPointer);
+      window.removeEventListener('blur', cancel);
+      removePreview();
       this.drag = null;
+      if (this.destroyed) return;
+      this.chart.applyOptions({ handleScroll: true, handleScale: true });
       this.chartEl.style.cursor = '';
-      if (price !== x.spec.price) this.hooks.onPaperDrag?.(this, id, price);
+      if (commit && stillOpen() && drag.price !== x.spec.price && (!creating || (bracket && x.spec.price === origin))) {
+        this.hooks.onPaperDrag?.(this, id, drag.price, bracket?.kind);
+      }
       this.applyPaperLines(); // snap back unless the app moved it
     };
+    const up = (ev) => { if (ev.pointerId === event.pointerId) finish(true); };
+    const cancelPointer = (ev) => { if (ev.pointerId === event.pointerId) finish(false); };
+    const cancel = drag.cancel = () => finish(false);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancelPointer);
+    window.addEventListener('blur', cancel);
     return true;
   }
 

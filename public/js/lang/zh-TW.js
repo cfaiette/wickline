@@ -408,6 +408,8 @@ export default {
   'chart.replay.playAria': '播放或暫停',
   'chart.replay.stepTitle': '下一根K線（Shift+→）',
   'chart.replay.stepAria': '下一根K線',
+  'chart.replay.previousOpen': '上一交易日開盤',
+  'chart.replay.nextOpen': '下一交易日開盤',
   'chart.replay.speedTitle': '每秒K線數',
   'chart.replay.speedAria': '回放速度',
   'chart.replay.exitTitle': '回到即時圖表',

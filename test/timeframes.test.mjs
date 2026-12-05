@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   parseTf, tfById, tfIdOf, makeTf, TF_GROUPS, basePlan, yahooPlan, utcBucket, aggregateUtc, aggregateSessions,
-  sessionStart, guessSessionOpen,
+  sessionStart, guessSessionOpen, replaySessionOpens, adjacentReplayOpens,
 } from '../public/js/timeframes.js';
 import { createFeed } from '../public/js/datafeed.js';
 
@@ -15,6 +15,26 @@ const test = (name, fn) => {
 const id = (text) => parseTf(text)?.id ?? null;
 const utc = (s) => Date.parse(`${s}Z`) / 1000; // '2026-11-23T09:30' → seconds
 const bar = (time, o, h, l, c, v = 1) => ({ time, open: o, high: h, low: l, close: c, volume: v });
+
+test('replay session jumps skip premarket candles and dates with no bars', () => {
+  const times = ['2026-10-30T08:30', '2026-10-30T15:00', '2026-11-02T04:00', '2026-11-02T09:30',
+    '2026-11-02T12:00', '2026-11-04T04:00', '2026-11-04T09:30'].map(utc);
+  const sessions = replaySessionOpens(times.map((time) => ({ time })), 300, {
+    open: 9.5 * 3600, starts: [times[0]],
+  });
+  assert.deepEqual(sessions.map(({ index }) => index), [0, 3, 6]);
+  assert.deepEqual(adjacentReplayOpens(sessions, Math.floor(times[4] / 86400)), { previous: 0, next: 6 });
+  assert.deepEqual(adjacentReplayOpens(sessions, Math.floor(times[6] / 86400)), { previous: 3, next: undefined });
+});
+
+test('replay uses UTC midnight for continuous markets and the opening bucket on grouped charts', () => {
+  const chartTimes = ['2026-11-10T16:55', '2026-11-10T17:00', '2026-11-11T16:55', '2026-11-11T17:00'];
+  const continuous = chartTimes.map((time) => ({ time: utc(time) }));
+  assert.deepEqual(replaySessionOpens(continuous, 300, { offset: -7 * 3600, open: 0 }).map(({ index }) => index), [1, 3]);
+  const grouped = ['2026-11-10T04:00', '2026-11-10T08:00', '2026-11-10T12:00'].map((time) => ({ time: utc(time) }));
+  assert.deepEqual(replaySessionOpens(grouped, 4 * 3600, { open: 9.5 * 3600 }).map(({ index }) => index), [1]);
+  assert.deepEqual(replaySessionOpens(grouped, 7 * 86400), []);
+});
 
 test('plain numbers are minutes, whole hours become hours', () => {
   assert.equal(id('45'), '45m');
