@@ -166,7 +166,10 @@ export function sanitizeResult(r, { bars } = {}) {
         result.gates.push({ key: gate.key, passed: step.passed, value: Number.isFinite(step.value) ? step.value : null });
         if (!step.passed) break;
       }
-      if (scan.observation) result.observation = scanNumbers(scan.observation, ['price', 'precision', 'signalAt', 'relativeVolume', 'ratio', 'completedCandles']);
+      if (scan.observation) {
+        result.observation = scanNumbers(scan.observation, ['price', 'precision', 'signalAt', 'relativeVolume', 'ratio', 'completedCandles']);
+        if (typeof scan.observation.watchLabel === 'string') result.observation.watchLabel = str(scan.observation.watchLabel, 100);
+      }
       if (status === 'match') result.setup = {
         label: str(scan.setup?.label, 100), kind: str(scan.setup?.kind, 30),
         ...scanNumbers(scan.setup, ['direction', 'entry', 'stop', 'target', 'precision', 'ratio', 'score', 'relativeVolume', 'signalAt']),

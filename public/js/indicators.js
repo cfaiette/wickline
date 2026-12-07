@@ -4,6 +4,7 @@
 
 import { withAlpha } from './util.js';
 import { t } from './i18n.js';
+import { breakRetest, BREAK_RETEST_DEFAULTS } from './break-retest.js';
 
 const isNum = Number.isFinite;
 const DAY = 86400;
@@ -1791,6 +1792,21 @@ export const INDICATORS = {
     plots: [{ key: 'cv', title: 'CV', color: '#4FA3F7' }],
     calc: (bars, p) => ({ cv: chaikinVolatility(bars, p.length, p.roc) }),
   },
+  breakRetest: {
+    name: 'Break & Retest Signals', short: 'Break & Retest', category: 'Trend', overlay: true, closedOnly: true, signalMarkers: true,
+    description: 'Marks long and short setups after a break and confirmed retest. Balanced can signal on the retest close. Strict waits for another candle to confirm.',
+    params: [P('lookback', 'Swing lookback', BREAK_RETEST_DEFAULTS.lookback, 10, 500),
+      P('retestBars', 'Bars from breakout to signal', BREAK_RETEST_DEFAULTS.retestBars, 2, 30),
+      P('minR', 'Minimum net R', BREAK_RETEST_DEFAULTS.minR, 0.5, 10, 0.25),
+      P('costBps', 'Round-trip costs (bps)', BREAK_RETEST_DEFAULTS.costBps, 0, 100, 0.5),
+      { key: 'confirmationMode', label: 'Confirmation', type: 'select', options: ['Balanced', 'Strict'], def: BREAK_RETEST_DEFAULTS.confirmationMode, hideInLegend: true },
+      { key: 'showSwingHistory', label: 'Show swing history', type: 'bool', def: BREAK_RETEST_DEFAULTS.showSwingHistory, hideInLegend: true }],
+    plots: [
+      { key: 'support', title: 'Support', type: 'step', color: '#5F9E99', width: 1, hideLegend: true },
+      { key: 'resistance', title: 'Resistance', type: 'step', color: '#B58A63', width: 1, hideLegend: true },
+    ],
+    calc: (bars, params, ctx) => breakRetest(bars, atr(bars, 14), params, ctx?.closedLength ?? bars.length),
+  },
   ulcer: {
     name: t('ind.ulcer.name'), short: 'Ulcer', description: t('ind.ulcer.desc'), category: 'Volatility', overlay: false, precision: 2,
     params: [P('length', t('ind.p.length'), 14), SRC()],
@@ -1824,7 +1840,7 @@ export function indicatorLabel(def, inst) {
   // Script inputs are editable from the settings button; listing every value in
   // the legend makes multi-input scripts unreadable.
   if (def.script) return def.short;
-  const vals = (def.params || []).map((p) => inst.params?.[p.key] ?? p.def);
+  const vals = (def.params || []).filter((p) => !p.hideInLegend).map((p) => inst.params?.[p.key] ?? p.def);
   return vals.length ? `${def.short} ${vals.join(' ')}` : def.short;
 }
 

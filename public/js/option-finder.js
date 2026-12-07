@@ -151,15 +151,16 @@ const compareSpreads = (a, b) => {
 };
 
 export class OptionFinder {
-  constructor(el, { onPick, getChartSymbol, getWatchlist, getTradeSetups }) {
+  constructor(el, { onPick, getChartSymbol, getWatchlist, getTradeSetups, getScreenedStocks }) {
     this.el = el;
     this.onPick = onPick;
     this.getChartSymbol = getChartSymbol;
     this.getWatchlist = getWatchlist;
     this.getTradeSetups = getTradeSetups;
+    this.getScreenedStocks = getScreenedStocks;
     this.enabled = true;
     this.el.innerHTML = `<div class="sc-filters tf-scan-controls">
-      <label>Markets <select data-of="source" class="select"><option value="watch">Watchlist</option><option value="chart">Active chart</option><option value="trades">Trade Finder matches</option><option value="indexes">U.S. indexes</option><option value="all">All optionable U.S. stocks &amp; ETFs</option></select></label>
+      <label>Markets <select data-of="source" class="select"><option value="watch">Watchlist</option><option value="screened">Screened</option><option value="chart">Active chart</option><option value="trades">Trade Finder matches</option><option value="indexes">U.S. indexes</option><option value="all">All optionable U.S. stocks &amp; ETFs</option></select></label>
       <label data-of-direction>Strategy <select data-of="direction" class="select"><option value="1">Bull call debit spread</option><option value="-1">Bear put debit spread</option></select></label>
       <label>Quality <select data-of="quality" class="select" aria-describedby="of-quality-note"><option value="selective">Selective</option><option value="standard">Standard</option></select></label>
       <label data-of-scenario>Target move % <input data-of="movePct" aria-label="Target move percent" type="number" min="0.1" max="50" step="0.1" value="3" required></label>
@@ -242,6 +243,8 @@ export class OptionFinder {
       : 'P&L models expiry with estimated fees and delayed quotes. Quote age and size are unknown.';
     const trades = source === 'trades';
     const all = source === 'all';
+    const screened = source === 'screened';
+    const wide = all || screened;
     this.el.querySelector('[data-of-direction]').hidden = trades;
     this.el.querySelector('[data-of="movePct"]').disabled = trades;
     this.el.querySelector('[data-of-scenario]').hidden = trades;
@@ -274,7 +277,7 @@ export class OptionFinder {
     let scanProgress;
     let requestTurn = Promise.resolve();
     const loadChain = async (full, expiry = null) => {
-      if (!all) return this.chain(full, signal, expiry);
+      if (!wide) return this.chain(full, signal, expiry);
       for (let attempt = 0; ; attempt++) {
         requestTurn = requestTurn.then(async () => {
           while (Math.max(nextRequest, pausedUntil) > Date.now() && !signal.aborted) {
@@ -305,6 +308,12 @@ export class OptionFinder {
         const listed = new Set(symbols);
         const priority = [optionsUnderlying(this.getChartSymbol()), ...this.getWatchlist()];
         for (const full of [...priority.filter((full) => listed.has(full)), ...symbols]) candidates.set(full, undefined);
+      } else if (screened) {
+        this.status.textContent = 'Loading screened stocks…';
+        const { market, rows } = await this.getScreenedStocks(signal);
+        if (signal.aborted) return;
+        if (market !== 'us') throw new Error('Option Finder scans U.S. Stocks results. Select the U.S. market in the Stocks tab.');
+        for (const { full } of rows) if (eligible(full)) candidates.set(full, undefined);
       } else {
         const symbols = source === 'indexes' ? INDEX_OPTION_SYMBOLS : source === 'chart' ? [this.getChartSymbol()] : this.getWatchlist();
         const inputs = trades ? this.getTradeSetups() : symbols.map((full) => ({ full }));
@@ -320,10 +329,12 @@ export class OptionFinder {
       this.status.textContent = error.status === 429 ? 'Yahoo is limiting options requests. Turn Scan On to retry.' : error.message;
       return;
     }
-    const universe = all ? [...candidates] : [...candidates].slice(0, MAX_SYMBOLS);
+    const universe = wide ? [...candidates] : [...candidates].slice(0, MAX_SYMBOLS);
     if (!universe.length) {
       this.spinner.hidden = true;
-      this.status.textContent = trades ? 'No recent live Trade Finder matches. Scan Trade Finder first.' : 'Choose a U.S. stock, ETF, or supported index chart, or add one to your watchlist.';
+      this.status.textContent = screened ? 'No eligible stocks match the current Stocks filters.'
+        : trades ? 'No recent live Trade Finder matches. Scan Trade Finder first.'
+          : 'Choose a U.S. stock, ETF, or supported index chart, or add one to your watchlist.';
       return;
     }
     this.progress.hidden = false;
@@ -338,7 +349,7 @@ export class OptionFinder {
     let limitReached = false;
     const showProgress = () => {
       this.progress.value = checked;
-      const cap = !all && candidates.size > MAX_SYMBOLS ? ` · First ${MAX_SYMBOLS} eligible symbols` : '';
+      const cap = !wide && candidates.size > MAX_SYMBOLS ? ` · First ${MAX_SYMBOLS} eligible symbols` : '';
       scanProgress = `Checked ${checked.toLocaleString(locale)} of ${universe.length.toLocaleString(locale)} underlyings · ${results.length.toLocaleString(locale)} spreads${cap}`;
       if (pausedUntil <= Date.now()) this.status.textContent = scanProgress;
     };
@@ -356,7 +367,7 @@ export class OptionFinder {
           const reasons = new Set();
           const found = [];
           for (const [index, { t }] of expiries.entries()) {
-            if (found.length && (all || index >= PREFERRED_EXPIRIES)) break;
+            if (found.length && (wide || index >= PREFERRED_EXPIRIES)) break;
             if (signal.aborted) return;
             try {
               const chain = t === base.expiry ? base : await loadChain(full, t);
@@ -367,7 +378,7 @@ export class OptionFinder {
               if (evaluated.reason) reasons.add(evaluated.reason);
             } catch (error) {
               if (signal.aborted) return;
-              if (all && error.status === 429) throw error;
+              if (wide && error.status === 429) throw error;
               reasons.add(error.name === 'TimeoutError' ? 'Chain request timed out' : error.message);
             }
           }
@@ -376,13 +387,13 @@ export class OptionFinder {
           results.push(...found.sort(compareSpreads).slice(0, 3));
         } catch (error) {
           if (signal.aborted) return;
-          if (all && error.status === 429) { limitReached = true; controller.abort(); return; }
+          if (wide && error.status === 429) { limitReached = true; controller.abort(); return; }
           rejected.push([full, error.name === 'TimeoutError' ? 'Chain request timed out' : error.message]);
         }
         if (signal.aborted) return;
         checked++;
         showProgress();
-        if (!all || Date.now() - lastRender >= 350) {
+        if (!wide || Date.now() - lastRender >= 350) {
           lastRender = Date.now();
           this.render(results, rejected);
         }
@@ -391,7 +402,7 @@ export class OptionFinder {
     await Promise.all(Array.from({ length: Math.min(3, universe.length) }, worker));
     if (!this.active || !this.enabled || this.controller !== controller || (signal.aborted && !limitReached)) return;
     this.spinner.hidden = true;
-    if (all) {
+    if (wide) {
       this.setEnabled(false);
       this.render(results, rejected);
       this.status.textContent = `${scanProgress} · ${limitReached ? 'Yahoo rate limit, partial results' : 'Scan complete'}`;

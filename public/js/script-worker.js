@@ -122,8 +122,14 @@ function runScreener(code, data, ctx) {
       openingRange3R: (recordGate) => (openingRange ??= evaluateOpeningRange(bars, ctx.market, recordGate, useRelativeVolume)),
     });
     if (openingRange && value === openingRange) result.screener.scan = openingRange;
+    else if (value?.watch === true && typeof value.label === 'string') {
+      result.screener.scan = { status: 'no-setup', reason: 'watching', observation: { watchLabel: value.label } };
+    }
     else {
       const setup = screenerMatch(value, costBps);
+      if (setup && Number.isInteger(value?.signalBar) && bars[value.signalBar] && Number.isFinite(signalAt)) {
+        setup.signalAt = Math.min(signalAt, bars[value.signalBar].time + step);
+      }
       result.screener.scan = setup ? { status: 'match', setup } : { status: 'no-setup', reason: 'filtered' };
     }
     if (result.screener.scan.status === 'match' && (outcomes.length !== declaration.gates.length || outcomes.at(-1)?.passed === false)) {

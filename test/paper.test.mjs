@@ -1,7 +1,7 @@
 // Tests for paper trading (public/js/paper.js): fills, netting, stops, P&L and buying power.
 import assert from 'node:assert/strict';
 import { PaperAccount, PAPER_DEFAULTS } from '../public/js/paper.js';
-import { paperLines, TradingPanel } from '../public/js/trading.js';
+import { bracketPriceAtPips, paperLines, TradingPanel } from '../public/js/trading.js';
 
 let failed = 0;
 const test = (name, fn) => {
@@ -9,6 +9,31 @@ const test = (name, fn) => {
 };
 const S = 'BINANCE:BTCUSDT';
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≠ ${b}`);
+
+test('paper ticket pip presets use the order price, side and market precision', () => {
+  assert.equal(bracketPriceAtPips(77.53, 'buy', 'sl', 5, 'YAHOO:PDD'), 77.48);
+  assert.equal(bracketPriceAtPips(77.53, 'sell', 'tp', 100, 'YAHOO:PDD'), 76.53);
+  assert.equal(bracketPriceAtPips(1.08437, 'sell', 'sl', 5, 'YAHOO:EURUSD=X', 5), 1.08487);
+  assert.equal(bracketPriceAtPips(149.123, 'buy', 'tp', 20, 'YAHOO:USDJPY=X', 3), 149.323);
+  assert.equal(bracketPriceAtPips(0.50, 'buy', 'sl', 50, 'YAHOO:PDD'), null);
+
+  const view = { feed: {}, lastBar: { close: 77.53 }, state: { symbol: 'YAHOO:PDD' }, meta: { precision: 2 } };
+  const f = { sl: {}, tp: {}, useSl: {}, useTp: {} };
+  let updates = 0;
+  const panel = Object.assign(Object.create(TradingPanel.prototype), {
+    getView: () => view, ticketEl: { elements: f }, ticket: { type: 'limit', side: 'sell', price: 78, sl: 80, useSl: true },
+    saveTicket() {}, updateTicket() { updates++; }, toast: (error) => assert.fail(error),
+  });
+  panel.applyTicketPips('tp', 10);
+  assert.equal(panel.ticket.tp, 77.9);
+  assert.equal(panel.ticket.sl, 80);
+  assert.equal(f.useTp.checked, true);
+  panel.ticket.type = 'market';
+  panel.applyTicketPips('sl', 50);
+  assert.equal(panel.ticket.sl, 78.03);
+  assert.equal(f.useSl.checked, true);
+  assert.equal(updates, 2);
+});
 
 test('chart actions remove either bracket independently from the replay position', () => {
   const live = new PaperAccount();

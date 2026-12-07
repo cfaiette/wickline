@@ -2,7 +2,7 @@
 // ideas/filters/sorting in the panel (public/js/screener.js).
 import assert from 'node:assert/strict';
 import { rsi, technicals, signals, buildRow, insights } from '../lib/screener.mjs';
-import { applyScreen, IDEAS, fmtCap } from '../public/js/screener.js';
+import { applyScreen, IDEAS, fmtCap, Screener } from '../public/js/screener.js';
 import { evaluateTradeScan, prepareTradeSnapshot } from '../public/js/trade-scan.js';
 import { compareTradeRows, prioritizeTradeMarkets, TradeFinder } from '../public/js/trade-finder.js';
 import { loadTradeSnapshot } from '../public/js/datafeed.js';
@@ -12,6 +12,18 @@ const test = (name, fn) => {
   try { fn(); console.log(`  ok   ${name}`); } catch (e) { failed++; console.log(`  FAIL ${name}\n       ${e.message}`); }
 };
 const NOW = 1_800_000_000;
+
+{
+  const data = { rows: Array.from({ length: 307 }, (_, i) => ({ s: `T${i}`, n: `Stock ${i}`, c: i - 2, m: 5000 })) };
+  const stockScreen = Object.assign(Object.create(Screener.prototype), { data, state: { market: 'us', idea: 'gainers' } });
+  const screened = await stockScreen.getScreenedStocks(new AbortController().signal);
+  test('Screened gives both Finders every filtered Stocks row in screen order', () => {
+    assert.equal(screened.market, 'us');
+    assert.equal(screened.rows.length, 304);
+    assert.deepEqual(screened.rows[0], { full: 'YAHOO:T306', name: 'Stock 306' });
+    assert.equal(screened.rows.at(-1).full, 'YAHOO:T3');
+  });
+}
 
 test('Trade Finder ranks by the deepest passed gate and sorts peers on their next gate', () => {
   const gates = [{ format: 'multiple', order: 'desc' }, { format: 'number', order: 'asc' }, { format: 'r', order: 'desc' }];
@@ -23,17 +35,18 @@ test('Trade Finder ranks by the deepest passed gate and sorts peers on their nex
 });
 
 test('previous-bar gate progress sets the fetch order ahead of the active chart', () => {
-  const markets = ['active', 'one', 'two', 'near', 'unknown'].map((full) => ({ full }));
+  const markets = ['active', 'one', 'two', 'near', 'unknown', 'match'].map((full) => ({ full }));
   const gates = Array.from({ length: 3 }, () => ({ format: 'number', order: 'desc' }));
   const pass = { passed: true, value: 1 };
   const row = (...gates) => ({ status: 'no-setup', gates });
   const previous = new Map([
+    ['match', { status: 'match', setup: {} }],
     ['one', row(pass, { passed: false, value: 0.2 })],
     ['two', row(pass, pass, { passed: false, value: 0.1 })],
     ['near', row(pass, { passed: false, value: 0.8 })],
   ]);
   prioritizeTradeMarkets(markets, previous, gates, 'active');
-  assert.deepEqual(markets.map(({ full }) => full), ['two', 'near', 'one', 'active', 'unknown']);
+  assert.deepEqual(markets.map(({ full }) => full), ['match', 'two', 'near', 'one', 'active', 'unknown']);
 });
 
 test('RSI: 100 on a steady rise, 0 on a steady fall, 50 when flat', () => {
@@ -345,6 +358,17 @@ test('trade finder reports why a watched market did not qualify without publishi
     assert.deepEqual(requests.map(({ at }) => at), [now]);
     assert.equal(requests[0].signal.aborted, false);
   });
+  finder.tf = '5m';
+  const pausedResults = finder.results;
+  finder.setReplayTime(now, -5 * 3600, 'YAHOO:SPY');
+  finder.setReplayTime(now + 60, -5 * 3600, 'YAHOO:QQQ');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  test('a chart switch and smaller chart steps keep the in-flight scan for the current strategy candle', () => {
+    assert.equal(finder.results, pausedResults);
+    assert.equal(finder.replaySymbol, 'YAHOO:QQQ');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].signal.aborted, false);
+  });
   finder.results = new Map([['YAHOO:IWM', { status: 'match' }], ['YAHOO:SPY', { status: 'checking' }]]);
   finder.toggleScan();
   finder.setReplayTime(now + 300, -5 * 3600, 'YAHOO:IWM');
@@ -375,6 +399,41 @@ test('trade finder reports why a watched market did not qualify without publishi
     assert.deepEqual([progress.value, progress.hidden, spinner.hidden], [20, false, true]);
   });
   finder.close();
+}
+
+{
+  const originalFetch = globalThis.fetch;
+  const events = [];
+  const at = Date.UTC(2026, 10, 17, 16, 55) / 1000;
+  const matching = new Set(['SPY', 'IWM']);
+  const previous = new Map([...matching].map((ticker) => [`YAHOO:${ticker}`, { status: 'match', setup: {} }]));
+  globalThis.fetch = async (url) => {
+    const request = new URL(url, 'http://localhost/');
+    if (request.pathname === '/api/health') return Response.json({ app: 'wickline' });
+    const symbol = request.searchParams.get('symbol');
+    events.push(['start', symbol]);
+    if (matching.has(symbol)) await new Promise((resolve) => setTimeout(resolve, 10));
+    events.push(['complete', symbol]);
+    return Response.json({ replayAt: at, meta: { regularSession: null }, bars: [{ time: at - 300 }] });
+  };
+  try {
+    const code = 'already described';
+    const finder = Object.assign(Object.create(TradeFinder.prototype), {
+      strategyId: 'test', strategies: [{ id: 'test', code }], describedCode: code, group: 'etfs', cost: 2, tf: '5m',
+      evaluationCacheKey: JSON.stringify(['', code, 2]), replayEvaluations: new Map([[at - 300, { rows: previous }]]),
+      replayOffset: 0, status: {}, gates: [], renderResults() {}, showScanProgress() {},
+    });
+    await finder.runScan(new AbortController().signal, at);
+    const requests = events.length;
+    await finder.runScan(new AbortController().signal, at + 60);
+    test('a new replay candle finishes matching symbols before others and caches every paused result', () => {
+      assert.deepEqual(new Set(events.slice(0, 2).map(([, symbol]) => symbol)), matching);
+      assert.ok(events.slice(2, 4).every(([kind, symbol]) => kind === 'complete' && matching.has(symbol)));
+      assert.equal(requests, 12);
+      assert.equal(events.length, requests);
+      assert.ok([...finder.results.values()].every(({ status }) => status === 'closed'));
+    });
+  } finally { globalThis.fetch = originalFetch; }
 }
 
 {

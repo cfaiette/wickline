@@ -200,6 +200,37 @@ console.log('opening-range retest');
     && evaluate(nearThreeR, { costBps: 10 }).status === 'no-setup');
 }
 
+console.log('break & retest signals');
+{
+  const { BREAK_RETEST_SCREENER } = await import('../public/js/break-retest.js');
+  const { INDICATORS, defaultParams } = await import('../public/js/indicators.js');
+  const { sanitizeResult } = await import('../public/js/script-sanitize.js');
+  const candle = (i, open = 94, high = 95, low = 93, close = 94) => ({ time: 1700000000 + i * 300, open, high, low, close, volume: 0 });
+  const bars = Array.from({ length: 25 }, (_, i) => candle(i));
+  bars[17].high = 125;
+  bars[21].high = 100;
+  bars[24] = candle(24, 96, 102, 95, 101.8);
+  const evaluate = (fixture) => {
+    const market = { step: 300, signalAt: fixture.at(-1).time + 300, costBps: 2 };
+    const result = run(BREAK_RETEST_SCREENER.code, 0, { screenerMode: 'scan', market }, fixture);
+    return result.ok ? sanitizeResult(result.result, { bars: fixture.length }).screener.scan : { status: result.error };
+  };
+  const watch = evaluate(bars);
+  check('a completed breakout is a watch row, without a trade entry', watch.status === 'no-setup'
+    && watch.observation?.watchLabel === 'Long · Awaiting retest' && !watch.setup && watch.gates[1]?.passed === false, watch.status);
+  bars.push(candle(25, 100.5, 102.5, 99.8, 102.2));
+  const setup = evaluate(bars).setup;
+  const chart = INDICATORS.breakRetest.calc(bars, defaultParams('breakRetest')).activeSetup;
+  check('the confirmation matches the chart indicator', setup?.entry === chart?.entry && setup?.stop === chart?.stop
+    && setup?.target === chart?.target && setup?.label === 'Confirmed this bar');
+  const next = [candle(26, 102, 104, 101, 103.8), candle(27, 103.8, 104, 103, 103.5), candle(28, 103.5, 104, 103, 103.6)];
+  const recent = evaluate([...bars, ...next.slice(0, 2)]).setup;
+  check('the signal keeps its original close time for the next two bars', recent?.label === 'Confirmed 2 bars ago'
+    && recent?.signalAt === bars.at(-1).time + 300);
+  check('the confirmation disappears after the three-bar window', !evaluate([...bars, ...next]).setup);
+  check('a target already reached is no longer an active match', !evaluate([...bars, candle(26, 103, 126, 101, 110)]).setup);
+}
+
 console.log('every community script runs');
 {
   const { readdirSync, readFileSync } = await import('node:fs');

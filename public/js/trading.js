@@ -11,6 +11,20 @@ import { t, locale } from './i18n.js';
 
 const COLORS = { long: '#4FA3F7', short: '#EC5246', sl: '#EC5246', tp: '#2EBD85', order: '#B07CFF' };
 const REFRESH_MS = 250;
+const PIP_PRESETS = [5, 10, 20, 50, 100];
+
+function pipDecimals(symbol, precision) {
+  const fx = /^YAHOO:([A-Z]{3}){1,2}=X$/.test(symbol ?? '');
+  return fx ? (symbol.endsWith('JPY=X') ? 2 : 4) : precision;
+}
+
+export function bracketPriceAtPips(entry, side, kind, pips, symbol, precision = 2) {
+  if (!Number.isFinite(entry) || entry <= 0 || !PIP_PRESETS.includes(pips) || !['sl', 'tp'].includes(kind)) return null;
+  const pipDigits = pipDecimals(symbol, precision);
+  const sign = (side === 'buy' ? 1 : -1) * (kind === 'tp' ? 1 : -1);
+  const price = Number((entry + sign * pips * 10 ** -pipDigits).toFixed(Math.max(pipDigits, precision)));
+  return Number.isFinite(price) && price > 0 && (price - entry) * sign > 0 ? price : null;
+}
 
 const money = (v, sign = false) => {
   if (v == null || !Number.isFinite(v)) return '—';
@@ -612,6 +626,10 @@ export class TradingPanel {
 
   renderTicket() {
     const tk = this.ticket;
+    const pipPresetRow = (kind) => `<fieldset class="tr-sizes tr-pips" aria-label="${esc(t(`trade.${kind}`))} pip presets">
+      <small class="tr-risk-${kind}"></small><span class="tr-pip-unit">Pips</span>
+      ${PIP_PRESETS.map((pips) => `<button type="button" data-bracket="${kind}" data-pips="${pips}" aria-label="${esc(t(`trade.${kind}`))} ${pips} pips">${pips}</button>`).join('')}
+    </fieldset>`;
     this.ticketEl.innerHTML = `
       <div class="tr-side" role="group" aria-label="${esc(t('trade.ticket.sideAria'))}">
         <button type="button" data-side="buy" class="${tk.side === 'buy' ? 'on' : ''}" aria-pressed="${tk.side === 'buy'}">${esc(t('common.buy'))}</button>
@@ -622,8 +640,10 @@ export class TradingPanel {
       <label class="tr-price-row"><span>${esc(t('common.price'))}</span><input name="price" type="number" step="any" min="0" placeholder="${esc(t('common.price'))}"></label>
       <label><span>${esc(t('trade.qty'))}</span><input name="qty" type="number" step="any" min="0" value="${tk.qty}"></label>
       <div class="tr-sizes"><span class="muted tr-value"></span>${[10, 25, 50, 100].map((p) => `<button type="button" data-size="${p}" title="${esc(t('trade.ticket.ofEquity', { p }))}">${p}%</button>`).join('')}</div>
-      <label class="tr-br"><input type="checkbox" name="useSl"${tk.useSl ? ' checked' : ''}><span>${esc(t('trade.sl'))}</span><input name="sl" type="number" step="any" min="0"><small class="tr-risk-sl"></small></label>
-      <label class="tr-br"><input type="checkbox" name="useTp"${tk.useTp ? ' checked' : ''}><span>${esc(t('trade.tp'))}</span><input name="tp" type="number" step="any" min="0"><small class="tr-risk-tp"></small></label>
+      <label class="tr-br"><input type="checkbox" name="useSl"${tk.useSl ? ' checked' : ''}><span>${esc(t('trade.sl'))}</span><input name="sl" type="number" step="any" min="0"></label>
+      ${pipPresetRow('sl')}
+      <label class="tr-br"><input type="checkbox" name="useTp"${tk.useTp ? ' checked' : ''}><span>${esc(t('trade.tp'))}</span><input name="tp" type="number" step="any" min="0"></label>
+      ${pipPresetRow('tp')}
       <div class="tr-place-bar"><button type="submit" class="tr-place"></button></div>`;
     this.ticketKey = null;
     this.syncTicket();
@@ -662,6 +682,8 @@ export class TradingPanel {
   onTicketClick(e) {
     const side = e.target.closest('[data-side]')?.dataset.side;
     if (side) { this.selectTicketSide(side); return; }
+    const preset = e.target.closest('[data-pips]')?.dataset;
+    if (preset) { this.applyTicketPips(preset.bracket, Number(preset.pips)); return; }
     const size = Number(e.target.closest('[data-size]')?.dataset.size);
     if (size) {
       const view = this.view;
@@ -673,6 +695,21 @@ export class TradingPanel {
       this.setQty(Number(q >= 10 ? Math.floor(q) : q.toPrecision(4)));
       this.updateTicket();
     }
+  }
+
+  applyTicketPips(kind, pips) {
+    const tk = this.ticket;
+    const view = this.view;
+    if (!view) return;
+    const entry = tk.type === 'market' ? this.priceOf(view) : Number(tk.price);
+    const level = bracketPriceAtPips(entry, tk.side, kind, pips, view.state.symbol, view.meta.precision);
+    if (level == null) { this.toast(t('paper.err.price')); return; }
+    const toggle = kind === 'sl' ? 'useSl' : 'useTp';
+    const f = this.ticketEl.elements;
+    tk[kind] = f[kind].value = level;
+    tk[toggle] = f[toggle].checked = true;
+    this.saveTicket();
+    this.updateTicket();
   }
 
   onTicketInput(e) {
@@ -701,6 +738,11 @@ export class TradingPanel {
     f.tp.disabled = !tk.useTp;
     const qty = Number(tk.qty);
     const entry = tk.type === 'market' ? px : Number(tk.price);
+    const pip = 10 ** -pipDecimals(view?.state.symbol, view?.meta.precision ?? 2);
+    for (const row of this.ticketEl.querySelectorAll('.tr-pips')) {
+      row.disabled = !(Number.isFinite(entry) && entry > 0);
+      row.title = `1 pip = ${pip.toLocaleString(locale, { maximumFractionDigits: 10 })}`;
+    }
     const value = qty * entry;
     this.ticketEl.querySelector('.tr-value').textContent = !(Number.isFinite(value) && value > 0) ? ''
       : acct.equity > 0 ? t('trade.ticket.valueOfEquity', { value: money(value), pct: ((value / acct.equity) * 100).toFixed(0) }) : `≈ ${money(value)}`;

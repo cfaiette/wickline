@@ -23,7 +23,9 @@ export function syncMarkers(entry) {
 export function applyEntryVisibility(entry) {
   const shown = !isHidden(entry.inst);
   for (const { api } of entry.series || []) api.applyOptions({ visible: shown });
-  for (const line of entry.levelLines || []) line.applyOptions({ lineVisible: shown });
+  for (const line of entry.levelLines || []) {
+    line.applyOptions(entry.signalLevelTarget ? { lineVisible: shown, axisLabelVisible: shown } : { lineVisible: shown });
+  }
   for (const { prim } of entry.fillPrims || []) prim.setHidden(!shown);
   entry.tradeLines?.setHidden(!shown);
   syncMarkers(entry);

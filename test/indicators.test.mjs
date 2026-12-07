@@ -109,15 +109,18 @@ const checkShape = (type, out, n) => {
   }
 };
 
-test(`there are 100 built-in indicators, each well formed (${Object.keys(INDICATORS).length})`, () => {
-  assert.equal(Object.keys(INDICATORS).length, 100);
+test(`built-in indicators are well formed (${Object.keys(INDICATORS).length})`, () => {
+  assert.equal(Object.keys(INDICATORS).length, 101);
   for (const [type, def] of Object.entries(INDICATORS)) {
     assert.ok(def.name && def.short && def.description, `${type} needs name, short and description`);
     assert.ok(CATEGORIES.includes(def.category), `${type} has unknown category ${def.category}`);
     assert.equal(typeof def.overlay, 'boolean', `${type}.overlay`);
     assert.ok(Array.isArray(def.params) && Array.isArray(def.plots) && def.plots.length, `${type} params/plots`);
     assert.equal(new Set(def.plots.map((p) => p.key)).size, def.plots.length, `${type} has duplicate plot keys`);
-    for (const p of def.params) assert.ok(p.type === 'select' ? p.options.includes(p.def) : p.def >= p.min && p.def <= p.max, `${type}.${p.key} default out of range`);
+    for (const p of def.params) {
+      if (p.type === 'bool') assert.equal(typeof p.def, 'boolean', `${type}.${p.key} needs a boolean default`);
+      else assert.ok(p.type === 'select' ? p.options.includes(p.def) : p.def >= p.min && p.def <= p.max, `${type}.${p.key} default out of range`);
+    }
     for (const f of def.fills || []) for (const k of [f.from, f.to]) assert.ok(def.plots.some((p) => p.key === k) || k in (f.consts || {}), `${type} fill uses unknown ${k}`);
   }
 });
@@ -129,12 +132,55 @@ test('every built-in indicator runs on 600 bars, stays aligned and is mostly fin
     for (const plot of INDICATORS[type].plots) {
       const values = out[plot.key];
       if (plot.optional) { assert.ok(values.some(Number.isFinite), `${type}.${plot.key} is never drawn`); continue; }
+      assert.ok(values.every((v) => Number.isFinite(v) || Number.isNaN(v)), `${type}.${plot.key} has a non-number or infinite value`);
+      if (INDICATORS[type].signalMarkers) continue; // trade setups are sparse, verified with explicit fixtures below
       const tail = values.slice(300); // the longest default warm-up (NVI/PVI's 255 EMA) is over by here
       const finite = tail.filter(Number.isFinite).length;
       assert.ok(finite >= 0.85 * tail.length, `${type}.${plot.key}: only ${finite}/${tail.length} finite values after warm-up`);
-      assert.ok(values.every((v) => Number.isFinite(v) || Number.isNaN(v)), `${type}.${plot.key} has a non-number or infinite value`);
     }
   }
+});
+
+test('Break & Retest Signals requires completed follow-through and enough room after costs', () => {
+  const history = Array.from({ length: 26 }, (_, i) => bar(i * 300, 94, 95, 93, 94, 0));
+  history[17].high = 125;
+  history[21].high = 100;
+  history[24] = bar(24 * 300, 96, 102, 95, 101.8, 0);
+  history[25] = bar(25 * 300, 100.5, 102.5, 99.8, 102.2, 0);
+  history.push(bar(26 * 300, 102, 104, 101, 103.8, 0));
+  const def = INDICATORS.breakRetest;
+  const defaults = defaultParams('breakRetest');
+  const params = { ...defaults, confirmationMode: 'Strict' };
+  const balanced = def.calc(history, defaults, { closedLength: history.length - 1 });
+  assert.equal(defaults.confirmationMode, 'Balanced');
+  assert.equal(balanced.long[25], 102.2);
+  assert.ok(balanced.netR[25] >= 2);
+  assert.ok(def.calc(history, defaults, { closedLength: 25 }).long.every(Number.isNaN));
+  const tightTarget = history.map((b, i) => i === 17 ? { ...b, high: 109 } : b);
+  assert.ok(def.calc(tightTarget, { ...defaults, costBps: 100 }).long.every(Number.isNaN));
+  const complete = def.calc(history, params, { closedLength: history.length });
+  const forming = def.calc(history, params, { closedLength: history.length - 1 });
+  assert.ok(forming.long.every(Number.isNaN));
+  assert.equal(forming.activeSetup, null);
+  assert.equal(forming.currentLevels.support, 100);
+  assert.equal(forming.currentLevels.resistance, 125);
+  assert.ok(forming.support.every(Number.isNaN) && forming.resistance.every(Number.isNaN));
+  const expanded = def.calc(history, { ...params, showSwingHistory: true }, { closedLength: history.length - 1 });
+  assert.equal(expanded.resistance[23], 125);
+  assert.equal(expanded.support[25], 100);
+  assert.equal(complete.long.at(-1), 103.8);
+  assert.equal(complete.target.at(-1), 125);
+  assert.ok(complete.stop.at(-1) < 99.8 && complete.netR.at(-1) >= 2);
+  assert.equal(complete.activeSetup.entry, 103.8);
+  assert.equal(def.calc([...history, bar(27 * 300, 104, 125, 103, 120)], params).activeSetup, null);
+  const mirrored = history.map((b) => ({ ...b, open: 200 - b.open, close: 200 - b.close, high: 200 - b.low, low: 200 - b.high }));
+  const short = def.calc(mirrored, params);
+  assert.equal(short.short.at(-1), 200 - 103.8);
+  assert.equal(short.target.at(-1), 75);
+  const noRoom = history.map((b, i) => i === 17 ? { ...b, high: 109 } : b);
+  assert.ok(def.calc(noRoom, params).long.every(Number.isNaN));
+  const failedRetest = history.map((b, i) => i === 25 ? { ...b, low: 98, close: 99 } : b);
+  assert.ok(def.calc(failedRetest, params).long.every(Number.isNaN));
 });
 
 test('every built-in indicator survives 0, 1 and 5 bars of history', () => {

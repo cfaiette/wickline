@@ -3,6 +3,7 @@
 // Bar replay also lives here: the chart shows history up to a chosen candle and steps forward.
 
 import * as LWC from '../vendor/lightweight-charts.mjs';
+import { openTradeConfirmation } from './trade-confirmation-panel.js';
 import { createFeed, tfById, parseSymbol, displayTicker, isCryptoSymbol, sourceName } from './datafeed.js';
 import { adjacentReplayOpens, formatReplayTime, replaySessionOpens, tfIdOf } from './timeframes.js';
 import { INDICATORS, PALETTE, UP, DOWN, defaultParams, indicatorLabel, optionLabel, heikinAshi, heikinAshiAt } from './indicators.js';
@@ -312,6 +313,9 @@ export class ChartView {
         <button data-rp="cancel" class="tb-btn">${t('common.cancel')}</button>
       </div>
       <div class="replay-bar" hidden>
+        <button type="button" class="rp-drag" title="Drag replay bar" aria-label="Move replay bar with arrow keys">
+          <svg width="14" height="16" viewBox="0 0 14 16" fill="currentColor" aria-hidden="true"><path d="M4 3h2v2H4zM8 3h2v2H8zM4 7h2v2H4zM8 7h2v2H8zM4 11h2v2H4zM8 11h2v2H8z"/></svg>
+        </button>
         <button data-rp="pick" title="${t('chart.replay.pickAgain')}" aria-label="${t('chart.replay.pickAgain')}">${ICON_CUT}</button>
         <button data-rp="play" title="${t('chart.replay.playTitle')}" aria-label="${t('chart.replay.playAria')}">${ICON_PLAY}</button>
         <button data-rp="step" title="${t('chart.replay.stepTitle')}" aria-label="${t('chart.replay.stepAria')}">${ICON_STEP}</button>
@@ -322,6 +326,9 @@ export class ChartView {
         <button data-rp="exit" class="rp-exit" title="${t('chart.replay.exitTitle')}">${t('chart.replay.exit')}</button>
       </div>
       <div class="cell-tools">
+        <button type="button" data-cell="confirm-trade" title="Trade confirmation" aria-label="Trade confirmation">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v14h14M6 12l4-4 3 2 4-5m-4 0h4v4"/></svg>
+        </button>
         <button data-cell="max" title="${t('chart.maxTitle')}" aria-label="${t('chart.maxAria')}">${ICON_MAX}</button>
         <button data-cell="pop" title="${t('chart.popout')}" aria-label="${t('chart.popout')}">${ICON_POP}</button>
       </div>
@@ -530,6 +537,40 @@ export class ChartView {
       if (range.from < 40) this.loadOlder();
     });
     const rpBar = this.q('.replay-bar');
+    const dragHandle = rpBar.querySelector('.rp-drag');
+    const moveReplayBar = (dx, dy) => {
+      const parent = rpBar.offsetParent;
+      if (!parent) return;
+      const bounds = parent.getBoundingClientRect();
+      const bar = rpBar.getBoundingClientRect();
+      const x = Math.max(bounds.left + 4 - bar.left, Math.min(dx, bounds.right - 4 - bar.right));
+      const y = Math.max(bounds.top + 4 - bar.top, Math.min(dy, bounds.bottom - 4 - bar.bottom));
+      const currentX = Number.parseFloat(rpBar.style.getPropertyValue('--replay-x')) || 0;
+      const currentY = Number.parseFloat(rpBar.style.getPropertyValue('--replay-y')) || 0;
+      rpBar.style.setProperty('--replay-x', (currentX + x) + 'px');
+      rpBar.style.setProperty('--replay-y', (currentY + y) + 'px');
+    };
+    let replayDrag;
+    dragHandle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || replayDrag) return;
+      replayDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      dragHandle.setPointerCapture(e.pointerId);
+      e.stopPropagation();
+    });
+    dragHandle.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== replayDrag?.id) return;
+      moveReplayBar(e.clientX - replayDrag.x, e.clientY - replayDrag.y);
+      replayDrag.x = e.clientX;
+      replayDrag.y = e.clientY;
+    });
+    dragHandle.addEventListener('lostpointercapture', () => { replayDrag = null; });
+    dragHandle.addEventListener('keydown', (e) => {
+      const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      const direction = directions[e.key];
+      if (!direction) return;
+      e.preventDefault();
+      moveReplayBar(direction[0] * 12, direction[1] * 12);
+    });
     const banner = this.q('.rp-banner');
     const onReplayClick = (e) => {
       const act = e.target.closest('[data-rp]')?.dataset.rp;
@@ -573,6 +614,7 @@ export class ChartView {
 
     this.q('.cell-tools').addEventListener('click', (e) => {
       const act = e.target.closest('[data-cell]')?.dataset.cell;
+      if (act === 'confirm-trade') openTradeConfirmation(this);
       if (act === 'max') this.hooks.onMaximize?.(this);
       if (act === 'pop') this.hooks.onPopout?.(this);
     });
@@ -850,6 +892,10 @@ export class ChartView {
     try {
       for (const { prim, target } of entry.fillPrims || []) { try { target.detachPrimitive(prim); } catch { /* gone */ } }
       entry.fillPrims = [];
+      if (entry.signalLevelTarget) {
+        for (const line of entry.levelLines) entry.signalLevelTarget.removePriceLine(line);
+        entry.signalLevelTarget = null;
+      }
       entry.levelLines = [];
       try { entry.markersApi?.detach(); } catch { /* gone */ }
       entry.markersApi = null;
@@ -878,10 +924,53 @@ export class ChartView {
 
   computeAndSet(entry) {
     if (entry.script) { entry.halted = false; this.runScript(entry, true); return; }
-    entry.out = entry.def.calc(this.bars, entry.inst.params, { tfSec: this.tf.sec });
+    entry.out = this.calculateBuiltin(entry);
     entry.outLen = this.bars.length;
     for (const { plot, api } of entry.series) {
       api.setData(this.bars.map((_, i) => this.seriesPoint(entry, plot, i)));
+    }
+    this.syncBuiltinSignalMarkers(entry);
+  }
+
+  calculateBuiltin(entry) {
+    return entry.def.calc(this.bars, entry.inst.params, {
+      tfSec: this.tf.sec, closedLength: this.replay ? this.bars.length : Math.max(0, this.bars.length - 1),
+    });
+  }
+
+  syncBuiltinSignalMarkers(entry) {
+    if (!entry.def.signalMarkers) return;
+    entry.markersApi ??= LWC.createSeriesMarkers(this.main, []);
+    const markers = [];
+    for (let i = this.bars.length - 1; i >= 0 && markers.length < 500; i--) {
+      const long = Number.isFinite(entry.out.long[i]);
+      if (!long && !Number.isFinite(entry.out.short[i])) continue;
+      markers.push({ time: this.bars[i].time, position: long ? 'belowBar' : 'aboveBar',
+        shape: long ? 'arrowUp' : 'arrowDown', color: long ? '#34B886' : '#EC5246',
+        text: `${long ? 'Long' : 'Short'} ${entry.out.netR[i].toFixed(1)}R` });
+    }
+    entry.markerData = markers.reverse();
+    syncMarkers(entry);
+    this.syncBuiltinSetupLines(entry, entry.out.activeSetup, entry.out.currentLevels);
+  }
+
+  syncBuiltinSetupLines(entry, setup, currentLevels = {}) {
+    const api = this.main;
+    if (!api) return;
+    entry.signalLevelTarget = api;
+    const levels = setup ? [
+      [setup.entry, '#4FA3F7', setup.direction === 1 ? 'Long entry' : 'Short entry'],
+      [setup.stop, '#EC5246', 'Stop'],
+      [setup.target, '#34B886', 'Target'],
+    ] : entry.series.map(({ plot }) => [currentLevels[plot.key], plotColor(entry.inst, plot), plot.title])
+      .filter(([price]) => Number.isFinite(price));
+    while (entry.levelLines.length > levels.length) api.removePriceLine(entry.levelLines.pop());
+    const visible = !isHidden(entry.inst);
+    for (const [index, [price, color, title]] of levels.entries()) {
+      const options = { price, color, title, lineWidth: 1, lineStyle: LWC.LineStyle.Dashed,
+        lineVisible: visible, axisLabelVisible: visible };
+      if (entry.levelLines[index]) entry.levelLines[index].applyOptions(options);
+      else entry.levelLines.push(api.createPriceLine(options));
     }
   }
 
@@ -1474,6 +1563,11 @@ export class ChartView {
       this.main.setData([]);
       for (const entry of this.live.values()) {
         entry.scriptTimes = null;
+        if (entry.def?.signalMarkers) {
+          entry.markerData = [];
+          syncMarkers(entry);
+          this.syncBuiltinSetupLines(entry, null);
+        }
         for (const { api } of entry.series) api.setData([]);
       }
       this.seriesLen = 0;
@@ -1719,13 +1813,16 @@ export class ChartView {
       for (let i = from; i < n; i++) this.main.update(this.mainPoint(i), i < prevLen - 1);
       for (const entry of this.live.values()) {
         if (entry.script) { this.runScript(entry); continue; }
+        if (entry.def.closedOnly && !this.replay && n === prevLen && from === n - 1 && entry.outLen === n) continue;
         if (!entry.out || from > entry.outLen || !entry.def.update?.(this.bars, entry.inst.params, entry.out, from)) {
-          entry.out = entry.def.calc(this.bars, entry.inst.params, { tfSec: this.tf.sec });
+          entry.out = this.calculateBuiltin(entry);
         }
         entry.outLen = n;
+        const plotFrom = entry.def.closedOnly && !this.replay && n > prevLen ? Math.min(from, Math.max(0, prevLen - 1)) : from;
         for (const { plot, api } of entry.series) {
-          for (let i = from; i < n; i++) api.update(this.seriesPoint(entry, plot, i), i < prevLen - 1);
+          for (let i = plotFrom; i < n; i++) api.update(this.seriesPoint(entry, plot, i), i < prevLen - 1);
         }
+        this.syncBuiltinSignalMarkers(entry);
       }
       for (const e of this.compareEntries.values()) if (e.dirty || n !== prevLen) this.renderCompare(e);
       this.seriesLen = n;
@@ -1960,7 +2057,10 @@ export class ChartView {
   endReplay(notice) {
     clearTimeout(this.replay?.timer);
     this.replay = null;
-    this.q('.replay-bar').hidden = true;
+    const bar = this.q('.replay-bar');
+    bar.hidden = true;
+    bar.style.removeProperty('--replay-x');
+    bar.style.removeProperty('--replay-y');
     this.setStatus(this.feedStatus || 'connecting');
     this.hooks.onReplay?.(this, 'stop', notice);
   }

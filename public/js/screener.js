@@ -95,14 +95,23 @@ export function applyScreen(rows, { idea = 'gainers', cap = 0, vol = 0, sector =
     });
 }
 
+async function fetchStockScreen(market, signal) {
+  const response = await fetch(apiUrl(`api/screener?market=${encodeURIComponent(market)}`), { signal });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+  if (!Array.isArray(data?.rows)) throw new Error('Stocks results are unavailable');
+  return data;
+}
+
 export class Screener {
   constructor({ onPick, getActiveSymbol, onNewStrategy, getChartSymbol, getWatchlist }) {
     this.onPick = onPick;
     this.getActiveSymbol = getActiveSymbol;
     this.el = $('#screener');
     this.body = $('#sc-body');
-    this.finder = new TradeFinder($('#sc-trades'), onPick, onNewStrategy);
-    this.options = new OptionFinder($('#sc-options'), { onPick, getChartSymbol, getWatchlist,
+    const getScreenedStocks = (signal) => this.getScreenedStocks(signal);
+    this.finder = new TradeFinder($('#sc-trades'), onPick, onNewStrategy, getScreenedStocks);
+    this.options = new OptionFinder($('#sc-options'), { onPick, getChartSymbol, getWatchlist, getScreenedStocks,
       getTradeSetups: () => this.finder.getOptionSetups() });
     const savedMode = store.get('screenerMode', 'stocks');
     this.mode = ['trades', 'options'].includes(savedMode) ? savedMode : 'stocks';
@@ -226,11 +235,9 @@ export class Screener {
     const { signal } = this.stockRequest;
     const market = this.state.market;
     try {
-      const r = await fetch(apiUrl(`api/screener?market=${encodeURIComponent(market)}`), { signal });
-      const j = await r.json();
+      const data = await fetchStockScreen(market, signal);
       if (signal.aborted || !this.stocksOpen || market !== this.state.market) return;
-      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-      this.data = j;
+      this.data = data;
       this.render();
     } catch (e) {
       if (signal.aborted || !this.stocksOpen || market !== this.state.market) return;
@@ -240,6 +247,25 @@ export class Screener {
     // Faster while the trend metrics are still being calculated.
     const busy = this.data && this.data.tech.done < this.data.tech.total;
     this.timer = setTimeout(() => this.load(), busy ? 15000 : 60000);
+  }
+
+  screenedRows(data) {
+    return applyScreen(data.rows, { ...this.state, fx: data.fx === undefined ? 1 : data.fx }, this.sort);
+  }
+
+  async getScreenedStocks(signal) {
+    const market = this.state.market;
+    if (!this.data) {
+      const data = await fetchStockScreen(market, AbortSignal.any([signal, AbortSignal.timeout(35000)]));
+      signal.throwIfAborted();
+      if (market !== this.state.market) return { market, rows: [] };
+      this.data ??= data;
+    }
+    const symbols = new Map();
+    for (const { s, n } of this.screenedRows(this.data)) {
+      if (s && !symbols.has(s)) symbols.set(s, { full: `YAHOO:${s}`, name: n || s });
+    }
+    return { market, rows: [...symbols.values()] };
   }
 
   save() { store.set('screener', this.state); }
@@ -314,7 +340,7 @@ export class Screener {
     const d = this.data;
     if (!d || !this.stocksOpen) return;
     const st = this.state;
-    const all = applyScreen(d.rows, { ...st, fx: d.fx === undefined ? 1 : d.fx }, this.sort);
+    const all = this.screenedRows(d);
     const capCur = d.capCur || 'USD';
     this.shown = all.slice(0, 300);
     const sort = this.sort || IDEAS.find((x) => x.id === st.idea).sort;
