@@ -9,7 +9,7 @@ const check = (name, cond, detail = '') => {
 let reply = null;
 globalThis.self = { postMessage: (m) => { reply = m; } };
 await import('../public/js/script-worker.js');
-const run = (code, n = 400, ctx = {}, fixture = null) => {
+const run = (code, n = 400, ctx = {}, fixture = null, inputs = {}) => {
   const data = { time: [], open: [], high: [], low: [], close: [], volume: [] };
   let p = 100;
   for (let i = 0; i < n; i++) {
@@ -20,7 +20,7 @@ const run = (code, n = 400, ctx = {}, fixture = null) => {
     p = c;
   }
   const packed = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, fixture ? Float64Array.from(fixture, (b) => b[k]) : Float64Array.from(v)]));
-  self.onmessage({ data: { id: 1, code, data: packed, inputs: {}, ctx: { tfSec: 3600, ...ctx } } });
+  self.onmessage({ data: { id: 1, code, data: packed, inputs, ctx: { tfSec: 3600, ...ctx } } });
   return reply;
 };
 
@@ -77,6 +77,55 @@ console.log('errors');
   check('error inside onBar reports its line', !c.ok && c.line === 3, `${c.error} line=${c.line}`);
 }
 
+const dailyRsiFixture = (closes) => closes.map((close, i) => ({
+  time: 1700000000 + i * 86400,
+  open: close + 3, high: close + 4, low: close - 6, close, volume: 1000,
+}));
+
+console.log('daily RSI mean reversion');
+{
+  const { DAILY_RSI_MEAN_REVERSION: { code } } = await import('../public/js/daily-rsi-mean-reversion.js');
+  const { rsi } = await import('../public/js/indicators.js');
+  const daily = { tfSec: 86400 };
+  const inputs = { in0: 2 };
+  const closes = [100, 102, 100, 99, 96, 95, 103];
+  const fixture = dailyRsiFixture(closes);
+  const evaluated = run(code, 0, daily, fixture, { ...inputs, in3: true });
+  const result = evaluated.result;
+  const trade = result?.strategy.trades[0];
+  check('one long campaign, with the requested close-to-close fills', evaluated.ok && result.strategy.props.fillOn === 'close'
+    && result.strategy.trades.length === 1 && trade.side === 'long' && trade.entryIndex === 4 && trade.exitIndex === 6
+    && Math.abs(trade.entryPrice - 96 * 1.0002) < 1e-8 && Math.abs(trade.exitPrice - 103 * 0.9998) < 1e-8, evaluated.error);
+  check('does not fill on an intraday low through the threshold', fixture[3].low < result?.plots[0].values[3]
+    && fixture[3].close > result?.plots[0].values[3] && trade?.entryIndex > 3);
+  check('does not trade before a threshold can be calculated from a prior bar', !Number.isFinite(result?.plots[0].values[2]));
+  const active = run(code, 0, daily, fixture, inputs);
+  check('newest candle cannot exit a trade unless explicitly marked as closed', active.ok
+    && active.result.strategy.openTrades.length === 1 && active.result.strategy.trades.length === 0);
+  const changed = run(code, 0, daily, dailyRsiFixture([...closes.slice(0, -1), 78]), inputs);
+  check('unconfirmed price cannot change the prior-close targets or next-level log', changed.ok
+    && changed.result.plots.every((plot, i) => plot.values.at(-1) === active.result.plots[i].values.at(-1))
+    && JSON.stringify(changed.result.logs) === JSON.stringify(active.result.logs));
+  const nextDay = run(code, 0, daily, dailyRsiFixture([...closes, 95]), inputs);
+  check('next-session chart labels match the following session’s precomputed prices', nextDay.ok
+    && [0, 1].every((i) => result?.plots[i + 2]?.values.at(-1) === nextDay.result.plots[i].values.at(-1)));
+  const thresholds = [30, 50];
+  for (let p = 0; p < thresholds.length; p++) {
+    const prices = result?.plots[p].values;
+    check('inverts Wilder RSI in either direction at ' + thresholds[p], prices && [3, 4, 5, 6].every((i) => {
+      const atPrice = rsi([...closes.slice(0, i), prices[i]], 2).at(-1);
+      return Math.abs(atPrice - thresholds[p]) < 1e-8;
+    }));
+  }
+  const equalEntry = run(code, 0, daily, dailyRsiFixture([100, 102, 100, 100, 98]), { ...inputs, in1: 50, in2: 75, in3: true });
+  check('entry requires RSI strictly below the threshold', equalEntry.ok && equalEntry.result.strategy.openTrades[0]?.entryIndex === 4);
+  const invalid = run(code, 0, daily, fixture, { ...inputs, in1: 70, in2: 50 });
+  check('rejects inverted thresholds', invalid.ok && !invalid.result.strategy.trades.length && /0 < entry/.test(invalid.result.logs[0]));
+  const intraday = run(code, 0, { tfSec: 3600 }, fixture, inputs);
+  check('only operates on a daily chart', intraday.ok && !intraday.result.strategy.trades.length
+    && !intraday.result.strategy.openTrades.length && /1D chart/.test(intraday.result.logs[0]));
+}
+
 console.log('every starter template runs');
 {
   // scripts.js expects a browser; give it the two things it touches.
@@ -92,7 +141,12 @@ console.log('every starter template runs');
       check(t.name, describe.ok && r.ok, describe.error ?? r.error);
       continue;
     }
-    const r = run(t.code, 600);
+    const r = t.id === 'builtin:daily-rsi-mean-reversion'
+      ? run(t.code, 0, { tfSec: 86400 }, dailyRsiFixture([
+        ...Array.from({ length: 16 }, (_, i) => 100 - i),
+        115, 116,
+      ]))
+      : run(t.code, 600);
     const s = r.result?.strategy;
     const output = r.ok && (r.result.plots.length > 0 || r.result.markers.length > 0);
     check(`${t.name}`, output && (!s || s.trades.length + s.openTrades.length > 0),

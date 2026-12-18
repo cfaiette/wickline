@@ -5,6 +5,7 @@ import { sanitizeResult } from './script-sanitize.js';
 import { t } from './i18n.js';
 import { PRICE_ONLY_SCREENER, SCREENER_TEMPLATE } from './screener-script.js';
 import { OPENING_RANGE_RETEST } from './opening-range-retest.js';
+import { DAILY_RSI_MEAN_REVERSION } from './daily-rsi-mean-reversion.js';
 
 const KEY = 'wickline.scripts';
 const TIMEOUT_MS = 3000;
@@ -356,6 +357,7 @@ strategy.close('Buy', r.map((v) => v >= exitLevel));
 strategy.exit({ stopLoss });
 `,
   },
+  DAILY_RSI_MEAN_REVERSION,
   {
     label: t('scr.tpl.breakoutTrailing'),
     code: `// Buys a breakout above the highest high of the last N bars and rides it with a trailing stop.

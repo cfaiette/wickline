@@ -397,6 +397,8 @@ strategy.exit({ stopLoss: 3, takeProfit: 6 });               // percent from the
 | `strategy.exit({ stopLoss, takeProfit, trailing, stopPrice, limitPrice, from })` | Protective exits. The first three are percentages; `stopPrice` and `limitPrice` are price arrays or numbers (for example an ATR stop); `from` limits it to one entry id. |
 | `strategy.onBar((i, s) => { … })` | Runs once per bar for logic that depends on the open position. `s.position` → `{ side, qty, avgPrice, openProfit, barsInTrade }`; also `s.equity`, `s.long(id)`, `s.short(id)`, `s.close(id)`. |
 
+**Daily RSI Mean Reversion (Close):** Open Script Editor → New → Strategies on a 1D chart. This long-only template uses configurable Wilder RSI defaults of 14 periods, entry below 30, and exit above 50. Each session’s price thresholds use only the prior close. The newest candle is excluded from signals by default. Once it closes, enable **Latest candle is closed** to display the next session’s entry and exit prices on the chart. Turn it off again while the new candle is forming. The Strategy Tester models qualifying close fills with configurable costs. It does not submit limit-on-close orders or model exchange cutoff times and auction fills.
+
 **How fills work:**
 - Signals are read at a bar's close and fill at the **next bar's open** (or the same bar's close with `fillOn: 'close'`), so a strategy can't see the future.
 - Stops, targets and trailing stops are checked against each bar's high and low. A gap past a level fills at the open.
